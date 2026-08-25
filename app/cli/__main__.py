@@ -5,6 +5,7 @@ import pandas as pd
 from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.models import Case, DataOrigin, DailyFollowup, DysregulationEvent, Goal, ProfessionalSession
+from app.synthetic.service import clear_synthetic, generate_synthetic
 
 FILES = {
     "cases": ("1_casos_anonimizados.csv", ["id_caso", "rango_edad", "diagnostico_principal", "perfil_sensorial_predominante"]),
@@ -51,10 +52,23 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     imp = sub.add_parser("import-data"); imp.add_argument("--dir", required=True, type=Path)
+    gen = sub.add_parser("generate-synthetic")
+    gen.add_argument("--cases", required=True, type=int)
+    gen.add_argument("--days", required=True, type=int)
+    gen.add_argument("--seed", required=True, type=int)
+    sub.add_parser("clear-synthetic")
     args = parser.parse_args()
     try:
-        counts = import_data(args.dir)
+        if args.command == "import-data":
+            counts = import_data(args.dir)
+            label = "Importación completada:"
+        elif args.command == "generate-synthetic":
+            counts = generate_synthetic(args.cases, args.days, args.seed)
+            label = "Generación sintética completada:"
+        else:
+            counts = {"cases_removed": clear_synthetic()}
+            label = "Limpieza sintética completada:"
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr); raise SystemExit(1)
-    print("Importación completada:"); [print(f"  {key}: {value} filas") for key, value in counts.items()]
+    print(label); [print(f"  {key}: {value}") for key, value in counts.items()]
 if __name__ == "__main__": main()

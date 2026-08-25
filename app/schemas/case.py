@@ -9,7 +9,7 @@ class SessionOut(BaseModel):
     id_sesion: str; id_caso: str; fecha_sesion: date; profesion: str; estado_asistencia: str; nivel_alerta_inicial: str; actividades_realizadas: str; nivel_alerta_final: str; observaciones_profesional: str
 class DailyOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id_registro_diario: str; id_caso: str; fecha: date; calidad_sueno: str; modo_despertar: str; adherencia_medicacion: str; estado_gastrointestinal: str; nivel_regulacion_general_dia: str
+    id_registro_diario: str; id_caso: str; fecha: date; calidad_sueno: str | None; modo_despertar: str | None; adherencia_medicacion: str | None; estado_gastrointestinal: str | None; nivel_regulacion_general_dia: str | None
 class EventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id_evento: str; id_caso: str; fecha_hora: datetime; tipo_evento: str; intensidad: str; detonante_gatillante: str; estrategia_calma_aplicada: str; resultado_estrategia: str
