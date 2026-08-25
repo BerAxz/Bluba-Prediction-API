@@ -6,6 +6,7 @@ from pathlib import Path
 from app.models import Case
 from app.prediction.confidence import ConfidenceService
 from app.prediction.risk_model import LogisticRiskModel
+from app.nlp.services import QuestionGenerator, question_generator
 
 
 class AdaptiveQuestionService:
@@ -37,7 +38,7 @@ class AdaptiveQuestionService:
         dates = [record.fecha for record in case.daily_followups if record.fecha <= cutoff and getattr(record, field) not in (None, "")]
         return max(dates) if dates else None
 
-    def recommend(self, model: LogisticRiskModel, case: Case, cutoff: date, features: dict) -> dict:
+    def recommend(self, model: LogisticRiskModel, case: Case, cutoff: date, features: dict, generator: QuestionGenerator | None = None) -> dict:
         if not isinstance(model, LogisticRiskModel):
             return self._no_question()
         importances = ConfidenceService()._importance(model)
@@ -70,11 +71,12 @@ class AdaptiveQuestionService:
         confidence = ConfidenceService().calculate(model, case, cutoff, features).confidence
         if information_value < self.HIGH_VALUE_THRESHOLD and confidence >= self.SUFFICIENT_CONFIDENCE:
             return self._no_question()
+        generator = generator or question_generator()
         return {
             "needs_more_information": True,
             "feature": variable,
             "importance": round(importance, 6),
-            "question": question,
+            "question": generator.generate(variable, question, {"signals": [variable]}),
             "reason": "Es el dato faltante que más aumentaría la calidad de la estimación." if reason_type == "missing" else "Es el dato más antiguo de alto valor y actualizarlo mejoraría la calidad de la estimación.",
         }
 

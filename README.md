@@ -31,6 +31,8 @@ La activación de `.venv` es necesaria para que `alembic`, `python` y `uvicorn` 
 
 La importación es transaccional, valida columnas, fechas y referencias, y puede ejecutarse varias veces sin duplicar registros.
 
+OpenAI es opcional. Con `OPENAI_ENABLED=false` se usan los extractores y templates locales. Al activarlo, se requiere `OPENAI_API_KEY` y `OPENAI_MODEL`; cualquier timeout, rate limit, error o JSON inválido vuelve automáticamente al fallback. No se envían IDs ni nombres de casos.
+
 El endpoint de features construye un vector point-in-time inclusivo al `cutoff`; no usa registros posteriores y expone indicadores explícitos de missingness.
 
 ## Datos sintéticos
@@ -69,6 +71,14 @@ curl http://localhost:8000/cases/SYN-00001/predictions/latest/explanation
 ```
 
 Las contribuciones se calculan directamente como `coeficiente × valor one-hot`, se agrupan por variable conceptual y se guardan en `prediction_factors`. No se utiliza un LLM.
+
+La explicación legible opcional está disponible en:
+
+```text
+GET /cases/{case_id}/predictions/latest/explanation/text
+```
+
+Con OpenAI deshabilitado devuelve un template local.
 
 `confidence` es independiente de `risk_probability`: mide cobertura ponderada por importancia aprendida, recencia e historial individual. Los inputs faltantes que reducen confidence quedan registrados en `prediction_missing_features`.
 
