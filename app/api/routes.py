@@ -3,9 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
-from app.schemas.case import CaseOut, FeaturesOut, TimelineItem
+from app.schemas.case import CaseOut, FeaturesOut, PredictRequest, PredictionOut, TimelineItem
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
+from app.prediction.service import predict_case
 
 router = APIRouter()
 @router.get("/health")
@@ -28,3 +29,15 @@ def features(case_id: str, cutoff: date = Query(..., description="Fecha de corte
     result = get_case(db, case_id)
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     return FeatureBuilder().build(result, cutoff)
+
+@router.post("/cases/{case_id}/predict", response_model=PredictionOut)
+def predict(case_id: str, request: PredictRequest, db: Session = Depends(get_db)):
+    result = get_case(db, case_id)
+    if result is None: raise HTTPException(status_code=404, detail="Case not found")
+    try:
+        output = predict_case(db, result, request.cutoff)
+        db.commit()
+        return output
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
