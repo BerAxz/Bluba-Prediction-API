@@ -8,7 +8,10 @@ from app.models import Case, DataOrigin, Prediction
 from app.prediction.risk_model import LogisticRiskModel, RuleBasedRiskModel
 from app.prediction.service import predict_case
 from app.prediction.explanation import PredictionExplanationService
+from app.prediction.confidence import ConfidenceService
 from app.prediction.training import build_training_set, train_model
+from app.repositories.cases import get_case
+from app.services.feature_builder import FeatureBuilder
 from app.synthetic.service import clear_synthetic, generate_synthetic
 
 
@@ -47,6 +50,7 @@ def test_training_metadata_and_prediction_persistence(tmp_path):
             assert metadata["training_source"] == "SYNTHETIC"
             assert metadata["clinical_validation"] is False
             assert result["training_source"] == "SYNTHETIC"
+            assert 0 <= result["confidence"] <= 1
             assert result["risk_level"] in {"LOW", "MODERATE", "HIGH"}
             assert result["wallet_score"] == round(100 * (1 - result["risk_probability"]))
             assert db.scalar(select(func.count()).select_from(Prediction).where(Prediction.case_id == case.id_caso)) == 1
@@ -58,5 +62,32 @@ def test_training_metadata_and_prediction_persistence(tmp_path):
         response = TestClient(__import__("app.main", fromlist=["app"]).app).get(f"/cases/{case.id_caso}/predictions/latest/explanation")
         assert response.status_code == 200
         assert response.json()
+    finally:
+        clear_synthetic()
+
+
+def test_confidence_decreases_with_missing_sleep_wake_and_regulation(tmp_path):
+    generate_synthetic(12, 20, 31)
+    try:
+        with SessionLocal() as db:
+            train_model(db, "SYNTHETIC", seed=31, artifacts_dir=tmp_path)
+            model = __import__("joblib").load(tmp_path / "model.joblib")
+            case = get_case(db, "PAC-001")
+            cutoff = date(2026, 7, 31)
+            builder = FeatureBuilder()
+            full = builder.build(case, cutoff)["features"]
+            sleep_missing = dict(full)
+            sleep_missing["sleep_quality_latest"] = "__MISSING__"
+            sleep_missing["sleep_quality_latest_is_missing"] = True
+            three_missing = dict(sleep_missing)
+            for name in ("wake_state_latest", "regulation_latest"):
+                three_missing[name] = "__MISSING__"
+                three_missing[f"{name}_is_missing"] = True
+            service = ConfidenceService()
+            all_data = service.calculate(model, case, cutoff, full)
+            without_sleep = service.calculate(model, case, cutoff, sleep_missing)
+            without_three = service.calculate(model, case, cutoff, three_missing)
+            assert all_data.confidence > without_sleep.confidence > without_three.confidence
+            assert {item["feature"] for item in without_three.missing_features} >= {"sleep_quality", "wake_state", "regulation"}
     finally:
         clear_synthetic()

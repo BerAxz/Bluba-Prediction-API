@@ -35,6 +35,7 @@ class PredictionOut(BaseModel):
     case_id: str
     cutoff: date
     risk_probability: float
+    confidence: float
     risk_level: str
     wallet_score: int
     model_version: str

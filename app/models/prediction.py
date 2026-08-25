@@ -19,6 +19,7 @@ class Prediction(Base):
     alert_type: Mapped[str] = mapped_column(String(100), nullable=False)
     model_version: Mapped[str] = mapped_column(String(100), nullable=False)
     factors: Mapped[list["PredictionFactor"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
+    missing_features: Mapped[list["PredictionMissingFeature"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
 
 class PredictionFactor(Base):
     __tablename__ = "prediction_factors"
@@ -35,3 +36,6 @@ class PredictionMissingFeature(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
     feature: Mapped[str] = mapped_column(String(255), nullable=False)
+    confidence_penalty: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False, default=0)
+    reason: Mapped[str] = mapped_column(String(100), nullable=False, default="MISSING_INPUT")
+    prediction: Mapped["Prediction"] = relationship(back_populates="missing_features")

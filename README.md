@@ -69,3 +69,5 @@ curl http://localhost:8000/cases/SYN-00001/predictions/latest/explanation
 ```
 
 Las contribuciones se calculan directamente como `coeficiente × valor one-hot`, se agrupan por variable conceptual y se guardan en `prediction_factors`. No se utiliza un LLM.
+
+`confidence` es independiente de `risk_probability`: mide cobertura ponderada por importancia aprendida, recencia e historial individual. Los inputs faltantes que reducen confidence quedan registrados en `prediction_missing_features`.
