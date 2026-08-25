@@ -39,3 +39,9 @@ class PredictionOut(BaseModel):
     wallet_score: int
     model_version: str
     training_source: str
+
+class PredictionExplanationItem(BaseModel):
+    feature: str
+    value: str | None
+    direction: str
+    relative_contribution: float

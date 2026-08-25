@@ -1,9 +1,11 @@
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
-from app.schemas.case import CaseOut, FeaturesOut, PredictRequest, PredictionOut, TimelineItem
+from app.models import Prediction
+from app.schemas.case import CaseOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, TimelineItem
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
 from app.prediction.service import predict_case
@@ -41,3 +43,10 @@ def predict(case_id: str, request: PredictRequest, db: Session = Depends(get_db)
     except (FileNotFoundError, TypeError, ValueError) as exc:
         db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+@router.get("/cases/{case_id}/predictions/latest/explanation", response_model=list[PredictionExplanationItem])
+def latest_prediction_explanation(case_id: str, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None: raise HTTPException(status_code=404, detail="Case not found")
+    prediction = db.scalar(select(Prediction).options(selectinload(Prediction.factors)).where(Prediction.case_id == case_id).order_by(Prediction.prediction_time.desc(), Prediction.id.desc()).limit(1))
+    if prediction is None: raise HTTPException(status_code=404, detail="No prediction found for case")
+    return prediction.factors
