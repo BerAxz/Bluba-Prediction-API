@@ -43,3 +43,21 @@ python -m app.cli clear-synthetic
 ```
 
 Cada día sintético conserva `latent_risk_probability` únicamente para evaluar el simulador. Esta variable no forma parte de los features ni de las respuestas del endpoint de features.
+
+## Modelo de riesgo
+
+Entrenamiento de demo (por defecto se recomienda `SYNTHETIC`):
+
+```bash
+python -m app.cli train-model --source SYNTHETIC --seed 42
+```
+
+Esto genera `artifacts/model.joblib` y `artifacts/model_metadata.json`. Las métricas sobre datos sintéticos no representan validación clínica.
+
+Predicción para un cutoff diario:
+
+```bash
+curl -X POST http://localhost:8000/cases/SYN-00001/predict \
+  -H 'Content-Type: application/json' \
+  -d '{"cutoff":"2026-01-05"}'
+```

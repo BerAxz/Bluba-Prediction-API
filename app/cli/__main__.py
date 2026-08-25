@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.models import Case, DataOrigin, DailyFollowup, DysregulationEvent, Goal, ProfessionalSession
 from app.synthetic.service import clear_synthetic, generate_synthetic
+from app.prediction.training import train_model
 
 FILES = {
     "cases": ("1_casos_anonimizados.csv", ["id_caso", "rango_edad", "diagnostico_principal", "perfil_sensorial_predominante"]),
@@ -57,6 +58,10 @@ def main():
     gen.add_argument("--days", required=True, type=int)
     gen.add_argument("--seed", required=True, type=int)
     sub.add_parser("clear-synthetic")
+    train = sub.add_parser("train-model")
+    train.add_argument("--source", choices=("SYNTHETIC", "REAL", "COMBINED"), default="SYNTHETIC")
+    train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
     args = parser.parse_args()
     try:
         if args.command == "import-data":
@@ -66,8 +71,13 @@ def main():
             counts = generate_synthetic(args.cases, args.days, args.seed)
             label = "Generación sintética completada:"
         else:
-            counts = {"cases_removed": clear_synthetic()}
-            label = "Limpieza sintética completada:"
+            if args.command == "clear-synthetic":
+                counts = {"cases_removed": clear_synthetic()}
+                label = "Limpieza sintética completada:"
+            else:
+                with SessionLocal() as db:
+                    counts = train_model(db, args.source, args.seed, args.artifacts_dir)
+                label = "Entrenamiento completado:"
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr); raise SystemExit(1)
     print(label); [print(f"  {key}: {value}") for key, value in counts.items()]

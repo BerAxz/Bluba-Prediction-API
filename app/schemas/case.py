@@ -27,3 +27,15 @@ class FeaturesOut(BaseModel):
     case_id: str
     cutoff: date
     features: dict
+
+class PredictRequest(BaseModel):
+    cutoff: date
+
+class PredictionOut(BaseModel):
+    case_id: str
+    cutoff: date
+    risk_probability: float
+    risk_level: str
+    wallet_score: int
+    model_version: str
+    training_source: str

@@ -1,0 +1,52 @@
+from datetime import date
+
+from sqlalchemy import func, select
+
+from app.db.session import SessionLocal
+from app.models import Case, DataOrigin, Prediction
+from app.prediction.risk_model import LogisticRiskModel, RuleBasedRiskModel
+from app.prediction.service import predict_case
+from app.prediction.training import build_training_set, train_model
+from app.synthetic.service import clear_synthetic, generate_synthetic
+
+
+def test_logistic_model_uses_pipeline_and_balanced_weights():
+    model = LogisticRiskModel().fit(
+        [{"sleep_quality_latest": "Reparador"}, {"sleep_quality_latest": "Interrumpido"}], [0, 1]
+    )
+    assert model.pipeline.named_steps["one_hot"].__class__.__name__ == "OneHotEncoder"
+    assert model.pipeline.named_steps["classifier"].class_weight == "balanced"
+    assert 0 <= model.predict_probability({"sleep_quality_latest": "Interrumpido"}) <= 1
+    assert 0 <= RuleBasedRiskModel().predict_probability({}) <= 1
+
+
+def test_training_labels_next_day_and_features_stop_at_cutoff():
+    generate_synthetic(4, 12, 13)
+    try:
+        with SessionLocal() as db:
+            rows, labels = build_training_set(db, "SYNTHETIC")
+            assert len(rows) == 4 * 11
+            assert len(rows) == len(labels)
+            assert set(labels) == {0, 1}
+            # Future targets are labels only; they are absent from the feature contract.
+            assert all("latent_risk_probability" not in row for row in rows)
+    finally:
+        clear_synthetic()
+
+
+def test_training_metadata_and_prediction_persistence(tmp_path):
+    generate_synthetic(12, 20, 21)
+    try:
+        with SessionLocal() as db:
+            metadata = train_model(db, "SYNTHETIC", seed=21, artifacts_dir=tmp_path)
+            case = db.scalar(select(Case).where(Case.data_origin == DataOrigin.SYNTHETIC).order_by(Case.id_caso))
+            result = predict_case(db, case, date(2026, 1, 5), tmp_path)
+            db.commit()
+            assert metadata["training_source"] == "SYNTHETIC"
+            assert metadata["clinical_validation"] is False
+            assert result["training_source"] == "SYNTHETIC"
+            assert result["risk_level"] in {"LOW", "MODERATE", "HIGH"}
+            assert result["wallet_score"] == round(100 * (1 - result["risk_probability"]))
+            assert db.scalar(select(func.count()).select_from(Prediction).where(Prediction.case_id == case.id_caso)) == 1
+    finally:
+        clear_synthetic()
