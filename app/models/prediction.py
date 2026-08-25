@@ -1,0 +1,33 @@
+from datetime import datetime
+from decimal import Decimal
+from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+from app.db.base import Base
+
+class Prediction(Base):
+    __tablename__ = "predictions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id_caso", ondelete="CASCADE"), index=True)
+    prediction_time: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    data_cutoff: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    prediction_horizon_hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    risk_probability: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
+    wallet_score: Mapped[Decimal] = mapped_column(Numeric(7, 2), nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(50), nullable=False)
+    confidence: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
+    trend: Mapped[str] = mapped_column(String(50), nullable=False)
+    alert_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(100), nullable=False)
+
+class PredictionFactor(Base):
+    __tablename__ = "prediction_factors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
+    factor: Mapped[str] = mapped_column(String(255), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=True)
+
+class PredictionMissingFeature(Base):
+    __tablename__ = "prediction_missing_features"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
+    feature: Mapped[str] = mapped_column(String(255), nullable=False)

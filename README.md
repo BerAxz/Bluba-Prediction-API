@@ -1,1 +1,34 @@
-# Bluba-Prediction-API
+# BLUBA Predict API
+
+Backend inicial CSV → PostgreSQL → FastAPI.
+
+## Arranque local
+
+Requiere Python 3.12+ y Docker.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[dev]'
+
+docker compose up -d
+alembic upgrade head
+python -m app.cli import-data --dir ./data
+uvicorn app.main:app --reload
+```
+
+Abrir: <http://localhost:8000/docs>
+
+La activación de `.venv` es necesaria para que `alembic`, `python` y `uvicorn` usen las dependencias del proyecto. Alternativamente, usar `.venv/bin/alembic`, `.venv/bin/python` y `.venv/bin/uvicorn`.
+
+## Endpoints
+
+- `GET /health`
+- `GET /cases`
+- `GET /cases/{case_id}`
+- `GET /cases/{case_id}/timeline`
+- `GET /cases/{case_id}/features?cutoff=YYYY-MM-DD`
+
+La importación es transaccional, valida columnas, fechas y referencias, y puede ejecutarse varias veces sin duplicar registros.
+
+El endpoint de features construye un vector point-in-time inclusivo al `cutoff`; no usa registros posteriores y expone indicadores explícitos de missingness.
