@@ -31,11 +31,12 @@ class DailyFollowup(Base):
     id_registro_diario: Mapped[str] = mapped_column(String(50), primary_key=True)
     id_caso: Mapped[str] = mapped_column(ForeignKey("cases.id_caso", ondelete="CASCADE"), index=True)
     fecha: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    calidad_sueno: Mapped[str] = mapped_column(String(100), nullable=False)
-    modo_despertar: Mapped[str] = mapped_column(String(150), nullable=False)
-    adherencia_medicacion: Mapped[str] = mapped_column(String(100), nullable=False)
-    estado_gastrointestinal: Mapped[str] = mapped_column(String(100), nullable=False)
-    nivel_regulacion_general_dia: Mapped[str] = mapped_column(String(150), nullable=False)
+    calidad_sueno: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    modo_despertar: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    adherencia_medicacion: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    estado_gastrointestinal: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    nivel_regulacion_general_dia: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    latent_risk_probability: Mapped[float | None] = mapped_column(nullable=True)
     case: Mapped["Case"] = relationship(back_populates="daily_followups")
 
 class DysregulationEvent(Base):

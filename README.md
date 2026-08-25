@@ -32,3 +32,14 @@ La activación de `.venv` es necesaria para que `alembic`, `python` y `uvicorn` 
 La importación es transaccional, valida columnas, fechas y referencias, y puede ejecutarse varias veces sin duplicar registros.
 
 El endpoint de features construye un vector point-in-time inclusivo al `cutoff`; no usa registros posteriores y expone indicadores explícitos de missingness.
+
+## Datos sintéticos
+
+Los datos sintéticos son determinísticos y no modifican registros `REAL`:
+
+```bash
+python -m app.cli generate-synthetic --cases 200 --days 60 --seed 42
+python -m app.cli clear-synthetic
+```
+
+Cada día sintético conserva `latent_risk_probability` únicamente para evaluar el simulador. Esta variable no forma parte de los features ni de las respuestas del endpoint de features.
