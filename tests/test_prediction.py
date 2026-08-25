@@ -1,11 +1,13 @@
 from datetime import date
 
 from sqlalchemy import func, select
+from fastapi.testclient import TestClient
 
 from app.db.session import SessionLocal
 from app.models import Case, DataOrigin, Prediction
 from app.prediction.risk_model import LogisticRiskModel, RuleBasedRiskModel
 from app.prediction.service import predict_case
+from app.prediction.explanation import PredictionExplanationService
 from app.prediction.training import build_training_set, train_model
 from app.synthetic.service import clear_synthetic, generate_synthetic
 
@@ -48,5 +50,13 @@ def test_training_metadata_and_prediction_persistence(tmp_path):
             assert result["risk_level"] in {"LOW", "MODERATE", "HIGH"}
             assert result["wallet_score"] == round(100 * (1 - result["risk_probability"]))
             assert db.scalar(select(func.count()).select_from(Prediction).where(Prediction.case_id == case.id_caso)) == 1
+            factors = PredictionExplanationService().explain(__import__("joblib").load(tmp_path / "model.joblib"), __import__("app.services.feature_builder", fromlist=["FeatureBuilder"]).FeatureBuilder().build(case, date(2026, 1, 5))["features"])
+            assert factors
+            assert abs(sum(item["relative_contribution"] for item in factors) - 1) < 0.001
+            assert {item["direction"] for item in factors} <= {"INCREASE", "DECREASE"}
+            db.commit()
+        response = TestClient(__import__("app.main", fromlist=["app"]).app).get(f"/cases/{case.id_caso}/predictions/latest/explanation")
+        assert response.status_code == 200
+        assert response.json()
     finally:
         clear_synthetic()

@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 class Prediction(Base):
@@ -18,13 +18,17 @@ class Prediction(Base):
     trend: Mapped[str] = mapped_column(String(50), nullable=False)
     alert_type: Mapped[str] = mapped_column(String(100), nullable=False)
     model_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    factors: Mapped[list["PredictionFactor"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
 
 class PredictionFactor(Base):
     __tablename__ = "prediction_factors"
     id: Mapped[int] = mapped_column(primary_key=True)
     prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
-    factor: Mapped[str] = mapped_column(String(255), nullable=False)
+    feature: Mapped[str] = mapped_column("factor", String(255), nullable=False)
     value: Mapped[str] = mapped_column(Text, nullable=True)
+    direction: Mapped[str] = mapped_column(String(20), nullable=False)
+    relative_contribution: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    prediction: Mapped["Prediction"] = relationship(back_populates="factors")
 
 class PredictionMissingFeature(Base):
     __tablename__ = "prediction_missing_features"

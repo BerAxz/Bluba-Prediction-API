@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Case, Prediction
 from app.prediction.risk_model import load_model
+from app.prediction.explanation import PredictionExplanationService
 from app.services.feature_builder import FeatureBuilder
 
 
@@ -21,4 +22,5 @@ def predict_case(db: Session, case: Case, cutoff: date, artifacts_dir: Path = Pa
     prediction = Prediction(case_id=case.id_caso, prediction_time=datetime.now(UTC).replace(tzinfo=None), data_cutoff=datetime.combine(cutoff, time.min), prediction_horizon_hours=24, risk_probability=probability, wallet_score=wallet_score, risk_level=risk_level, confidence=abs(probability - 0.5) * 2, trend=features.get("regulation_trend_3_days", "__MISSING__"), alert_type="DYSREGULATION_NEXT_DAY", model_version=metadata["version"])
     db.add(prediction)
     db.flush()
+    PredictionExplanationService().persist(db, prediction, PredictionExplanationService().explain(model, features))
     return {"case_id": case.id_caso, "cutoff": cutoff, "risk_probability": round(probability, 4), "risk_level": risk_level, "wallet_score": wallet_score, "model_version": metadata["version"], "training_source": metadata["training_source"]}

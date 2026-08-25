@@ -61,3 +61,11 @@ curl -X POST http://localhost:8000/cases/SYN-00001/predict \
   -H 'Content-Type: application/json' \
   -d '{"cutoff":"2026-01-05"}'
 ```
+
+Explicación determinística de la última predicción:
+
+```bash
+curl http://localhost:8000/cases/SYN-00001/predictions/latest/explanation
+```
+
+Las contribuciones se calculan directamente como `coeficiente × valor one-hot`, se agrupan por variable conceptual y se guardan en `prediction_factors`. No se utiliza un LLM.
