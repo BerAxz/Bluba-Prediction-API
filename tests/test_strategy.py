@@ -1,0 +1,33 @@
+from datetime import date
+
+from fastapi.testclient import TestClient
+
+from app.db.session import SessionLocal
+from app.main import app
+from app.repositories.cases import get_case
+from app.services.feature_builder import FeatureBuilder
+from app.services.strategy import StrategyService
+
+
+def test_strategy_tags_and_same_case_cutoff():
+    with SessionLocal() as db:
+        case = get_case(db, "PAC-001")
+        service = StrategyService()
+        assert {"AUDITORY", "NOISE", "CROWD"} <= set(service.extract_tags("Música fuerte en supermercado y aglomeración de personas"))
+        before_second = service.recommend(case, date(2026, 7, 11), FeatureBuilder().build(case, date(2026, 7, 11))["features"])
+        after_second = service.recommend(case, date(2026, 7, 31), FeatureBuilder().build(case, date(2026, 7, 31))["features"])
+        assert before_second["similar_previous_events"] == 0
+        assert after_second["similar_previous_events"] >= 1
+        assert after_second["strategies"]
+        assert after_second["strategies"][0]["previous_outcome"] == "Regulación Exitosa"
+        assert "presión" in after_second["strategies"][0]["strategy"] or "espacio" in after_second["strategies"][0]["strategy"]
+
+
+def test_strategy_never_uses_other_case_or_future_events():
+    client = TestClient(app)
+    response = client.get("/cases/PAC-001/strategies?cutoff=2026-07-11")
+    assert response.status_code == 200
+    assert response.json()["similar_previous_events"] == 0
+    other = client.get("/cases/PAC-002/strategies?cutoff=2026-07-05")
+    assert other.status_code == 200
+    assert all("PAC-001" not in item["strategy"] for item in other.json()["strategies"])

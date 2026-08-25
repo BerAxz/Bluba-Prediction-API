@@ -79,3 +79,11 @@ curl http://localhost:8000/cases/SYN-00001/adaptive-question
 ```
 
 La respuesta solo propone una pregunta cuando existe un feature template importante ausente o demasiado antiguo; de lo contrario `needs_more_information` es `false`.
+
+Para consultar estrategias históricas del mismo caso:
+
+```bash
+curl 'http://localhost:8000/cases/PAC-001/strategies?cutoff=2026-07-31'
+```
+
+Solo se consideran eventos anteriores al cutoff del caso. Las estrategias se extraen literalmente de esos eventos y se ordenan por similitud de señales, resultado y recencia; nunca se inventan recomendaciones.
