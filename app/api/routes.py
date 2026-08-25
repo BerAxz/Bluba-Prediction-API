@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
 from app.models import Prediction
-from app.schemas.case import AdaptiveQuestionOut, CaseOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
+from app.schemas.case import AdaptiveQuestionOut, CaseOut, ExplanationTextOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
 from app.prediction.service import predict_case
@@ -13,6 +13,7 @@ from app.prediction.adaptive_question import AdaptiveQuestionService
 from app.prediction.risk_model import load_model
 from pathlib import Path
 from app.services.strategy import StrategyService
+from app.nlp.services import explanation_generator, text_signal_extractor
 
 router = APIRouter()
 @router.get("/health")
@@ -55,6 +56,14 @@ def latest_prediction_explanation(case_id: str, db: Session = Depends(get_db)):
     if prediction is None: raise HTTPException(status_code=404, detail="No prediction found for case")
     return prediction.factors
 
+@router.get("/cases/{case_id}/predictions/latest/explanation/text", response_model=ExplanationTextOut)
+def latest_prediction_explanation_text(case_id: str, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None: raise HTTPException(status_code=404, detail="Case not found")
+    prediction = db.scalar(select(Prediction).options(selectinload(Prediction.factors)).where(Prediction.case_id == case_id).order_by(Prediction.prediction_time.desc(), Prediction.id.desc()).limit(1))
+    if prediction is None: raise HTTPException(status_code=404, detail="No prediction found for case")
+    factors = [{"feature": factor.feature, "value": factor.value, "direction": factor.direction, "relative_contribution": float(factor.relative_contribution)} for factor in prediction.factors]
+    return {"explanation": explanation_generator().generate(factors)}
+
 @router.get("/cases/{case_id}/adaptive-question", response_model=AdaptiveQuestionOut)
 def adaptive_question(case_id: str, db: Session = Depends(get_db)):
     result = get_case(db, case_id)
@@ -73,4 +82,4 @@ def strategies(case_id: str, cutoff: date = Query(..., description="Fecha de cor
     result = get_case(db, case_id)
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     features = FeatureBuilder().build(result, cutoff)["features"]
-    return StrategyService().recommend(result, cutoff, features)
+    return StrategyService(text_signal_extractor()).recommend(result, cutoff, features)

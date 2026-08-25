@@ -6,6 +6,7 @@ import re
 import unicodedata
 
 from app.models import Case, DysregulationEvent
+from app.nlp.services import KeywordTextSignalExtractor, TextSignalExtractor
 
 
 class StrategyService:
@@ -25,13 +26,15 @@ class StrategyService:
     }
     OUTCOME_SCORE = {"regulacion exitosa": 1.0, "regulacion parcial": 0.66, "sin efecto": 0.33}
 
+    def __init__(self, extractor: TextSignalExtractor | None = None):
+        self.extractor = extractor or KeywordTextSignalExtractor()
+
     def _text(self, value: str | None) -> str:
         value = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode().casefold()
         return re.sub(r"\s+", " ", value)
 
     def extract_tags(self, *values: str | None) -> list[str]:
-        text = self._text(" ".join(value or "" for value in values))
-        return sorted(tag for tag, patterns in self.TAG_PATTERNS.items() if any(pattern in text for pattern in patterns))
+        return self.extractor.extract(" ".join(value or "" for value in values))
 
     def _current_tags(self, case: Case, cutoff: date, features: dict) -> set[str]:
         values = [case.perfil_sensorial_predominante]

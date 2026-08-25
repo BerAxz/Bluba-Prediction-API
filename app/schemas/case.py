@@ -47,6 +47,9 @@ class PredictionExplanationItem(BaseModel):
     direction: str
     relative_contribution: float
 
+class ExplanationTextOut(BaseModel):
+    explanation: str
+
 class AdaptiveQuestionOut(BaseModel):
     needs_more_information: bool
     feature: str | None
