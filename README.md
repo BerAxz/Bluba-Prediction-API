@@ -71,3 +71,11 @@ curl http://localhost:8000/cases/SYN-00001/predictions/latest/explanation
 Las contribuciones se calculan directamente como `coeficiente × valor one-hot`, se agrupan por variable conceptual y se guardan en `prediction_factors`. No se utiliza un LLM.
 
 `confidence` es independiente de `risk_probability`: mide cobertura ponderada por importancia aprendida, recencia e historial individual. Los inputs faltantes que reducen confidence quedan registrados en `prediction_missing_features`.
+
+Para solicitar el dato de mayor valor informativo:
+
+```bash
+curl http://localhost:8000/cases/SYN-00001/adaptive-question
+```
+
+La respuesta solo propone una pregunta cuando existe un feature template importante ausente o demasiado antiguo; de lo contrario `needs_more_information` es `false`.
