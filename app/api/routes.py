@@ -5,13 +5,14 @@ from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
 from app.models import Prediction
-from app.schemas.case import AdaptiveQuestionOut, CaseOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, TimelineItem
+from app.schemas.case import AdaptiveQuestionOut, CaseOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
 from app.prediction.service import predict_case
 from app.prediction.adaptive_question import AdaptiveQuestionService
 from app.prediction.risk_model import load_model
 from pathlib import Path
+from app.services.strategy import StrategyService
 
 router = APIRouter()
 @router.get("/health")
@@ -66,3 +67,10 @@ def adaptive_question(case_id: str, db: Session = Depends(get_db)):
         return AdaptiveQuestionService().recommend(model, result, cutoff, features)
     except (FileNotFoundError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+@router.get("/cases/{case_id}/strategies", response_model=StrategiesOut)
+def strategies(case_id: str, cutoff: date = Query(..., description="Fecha de corte inclusiva (YYYY-MM-DD)"), db: Session = Depends(get_db)):
+    result = get_case(db, case_id)
+    if result is None: raise HTTPException(status_code=404, detail="Case not found")
+    features = FeatureBuilder().build(result, cutoff)["features"]
+    return StrategyService().recommend(result, cutoff, features)

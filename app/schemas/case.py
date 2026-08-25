@@ -53,3 +53,12 @@ class AdaptiveQuestionOut(BaseModel):
     importance: float
     question: str | None
     reason: str | None
+
+class StrategyRecommendation(BaseModel):
+    strategy: str
+    previous_outcome: str
+    matched_signals: list[str]
+
+class StrategiesOut(BaseModel):
+    similar_previous_events: int
+    strategies: list[StrategyRecommendation]
