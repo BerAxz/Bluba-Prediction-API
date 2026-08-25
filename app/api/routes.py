@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
 from app.models import Prediction
-from app.schemas.case import AdaptiveQuestionOut, CaseOut, ExplanationTextOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
+from app.schemas.case import AdaptiveQuestionOut, BacktestingRunRequest, CaseOut, ExplanationTextOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
 from app.prediction.service import predict_case
@@ -14,6 +14,7 @@ from app.prediction.risk_model import load_model
 from pathlib import Path
 from app.services.strategy import StrategyService
 from app.nlp.services import explanation_generator, text_signal_extractor
+from app.prediction.backtesting import BacktestingService
 
 router = APIRouter()
 @router.get("/health")
@@ -83,3 +84,17 @@ def strategies(case_id: str, cutoff: date = Query(..., description="Fecha de cor
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     features = FeatureBuilder().build(result, cutoff)["features"]
     return StrategyService(text_signal_extractor()).recommend(result, cutoff, features)
+
+@router.post("/backtesting/run")
+def run_backtesting(request: BacktestingRunRequest, db: Session = Depends(get_db)):
+    try:
+        return BacktestingService().run(db, request.source.upper(), request.seed)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+@router.get("/backtesting/latest")
+def latest_backtesting():
+    try:
+        return BacktestingService.latest()
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

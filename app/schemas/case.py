@@ -65,3 +65,7 @@ class StrategyRecommendation(BaseModel):
 class StrategiesOut(BaseModel):
     similar_previous_events: int
     strategies: list[StrategyRecommendation]
+
+class BacktestingRunRequest(BaseModel):
+    source: str = "SYNTHETIC"
+    seed: int = 42
