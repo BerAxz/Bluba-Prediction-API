@@ -94,7 +94,7 @@ class BacktestingService:
         if not examples:
             raise ValueError(f"No hay ejemplos elegibles para backtesting source={source}")
 
-        evaluated: list[tuple[BacktestExample, float, float]] = []
+        evaluated: list[tuple[BacktestExample, float, float, float]] = []
         models_by_cutoff: dict[date, LogisticRiskModel] = {}
         for example in examples:
             # Strictly earlier cutoffs prevent using D+1 labels from the current
@@ -112,16 +112,62 @@ class BacktestingService:
             if model is None:
                 continue
             probability = model.predict_probability(example.features)
-            confidence = self.confidence.calculate(model, example.case, example.cutoff, example.features).confidence
-            evaluated.append((example, probability, confidence))
+            confidence_result = self.confidence.calculate(model, example.case, example.cutoff, example.features, probability)
+            evaluated.append((example, probability, confidence_result.confidence, confidence_result.data_coverage))
 
-        targets = [item.target for item, _, _ in evaluated]
-        probabilities = [probability for _, probability, _ in evaluated]
-        confidences = [confidence for _, _, confidence in evaluated]
+        targets = [item.target for item, _, _, _ in evaluated]
+        probabilities = [probability for _, probability, _, _ in evaluated]
+        confidences = [confidence for _, _, confidence, _ in evaluated]
+
+        def segment_metrics(key_function):
+            totals: dict[str, int] = {}
+            for example in examples:
+                key = str(key_function(example))
+                totals[key] = totals.get(key, 0) + 1
+            groups: dict[str, list[tuple[BacktestExample, float, float, float]]] = {}
+            for record in evaluated:
+                groups.setdefault(str(key_function(record[0])), []).append(record)
+            return {
+                key: self._metrics(
+                    [item.target for item, _, _, _ in records],
+                    [probability for _, probability, _, _ in records],
+                    [confidence for _, _, confidence, _ in records],
+                    totals[key],
+                )
+                for key, records in sorted(groups.items())
+            }
+
+        def coverage_group(example: BacktestExample):
+            configured = getattr(example.case, "synthetic_coverage_profile", None)
+            if configured:
+                return configured
+            conceptual_features = {
+                feature
+                for names in ConfidenceService.GROUP_FEATURES.values()
+                for feature in names
+            }
+            available = sum(
+                example.features.get(feature) not in (None, "__MISSING__")
+                and example.features.get(f"{feature}_is_missing") is not True
+                for feature in conceptual_features
+            )
+            coverage = available / len(conceptual_features)
+            if coverage >= 0.9:
+                return "COMPLETE"
+            if coverage >= 0.7:
+                return "MEDIUM"
+            if coverage >= 0.4:
+                return "SPARSE"
+            return "VERY_SPARSE"
         report = {
             "source": source,
             "label": LABELS[source],
             "metrics": self._metrics(targets, probabilities, confidences, len(examples)),
+            "metrics_by_case": segment_metrics(lambda example: example.case.id_caso),
+            "metrics_by_trajectory": segment_metrics(
+                lambda example: getattr(example.case, "synthetic_trajectory", None) or "UNKNOWN"
+            ),
+            "metrics_by_coverage": segment_metrics(coverage_group),
             "real_events": [
                 {
                     "case_id": item.case.id_caso,
@@ -131,7 +177,7 @@ class BacktestingService:
                     "confidence": round(confidence, 6),
                     "wallet": round(100 * (1 - probability)),
                 }
-                for item, probability, confidence in evaluated
+                for item, probability, confidence, _ in evaluated
                 if source == DataOrigin.REAL.value and item.target == 1
             ],
         }

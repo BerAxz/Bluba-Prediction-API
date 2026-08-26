@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.db.session import SessionLocal
 from app.models import Case, DataOrigin, Prediction
-from app.prediction.risk_model import LogisticRiskModel, RuleBasedRiskModel
+from app.prediction.risk_model import FEATURE_NAMES, LogisticRiskModel, RuleBasedRiskModel
 from app.prediction.service import predict_case
 from app.prediction.explanation import PredictionExplanationService
 from app.prediction.confidence import ConfidenceService
@@ -23,6 +23,27 @@ def test_logistic_model_uses_pipeline_and_balanced_weights():
     assert model.pipeline.named_steps["classifier"].class_weight == "balanced"
     assert 0 <= model.predict_probability({"sleep_quality_latest": "Interrumpido"}) <= 1
     assert 0 <= RuleBasedRiskModel().predict_probability({}) <= 1
+
+
+def test_tag_features_are_part_of_the_model_contract_and_are_encoded():
+    tag_features = {
+        "historical_trigger_noise_count": 1,
+        "historical_trigger_transition_count": 0,
+        "historical_trigger_auditory_count": 1,
+        "sensory_trigger_history_match": True,
+    }
+    model = LogisticRiskModel().fit(
+        [
+            {**tag_features, "historical_trigger_noise_count": 0, "historical_trigger_auditory_count": 0, "sensory_trigger_history_match": False},
+            tag_features,
+        ],
+        [0, 1],
+    )
+
+    assert set(tag_features) <= set(FEATURE_NAMES)
+    encoded_features = model.pipeline.named_steps["one_hot"].feature_names_in_
+    assert set(tag_features) <= set(encoded_features)
+    assert 0 <= model.predict_probability(tag_features) <= 1
 
 
 def test_training_labels_next_day_and_features_stop_at_cutoff():
@@ -48,6 +69,13 @@ def test_training_metadata_and_prediction_persistence(tmp_path):
             result = predict_case(db, case, date(2026, 1, 5), tmp_path)
             db.commit()
             assert metadata["training_source"] == "SYNTHETIC"
+            assert metadata["version"] == "logistic-risk-v4-statistical"
+            assert set(metadata["tag_features"]) <= set(metadata["features"])
+            assert "with_tags" in metadata["validation"]
+            assert "without_tags" in metadata["validation"]
+            assert metadata["case_split"]["overlap"] == 0
+            assert "alert_threshold" in metadata
+            assert "training_data_audit" in metadata
             assert metadata["clinical_validation"] is False
             assert result["training_source"] == "SYNTHETIC"
             assert 0 <= result["confidence"] <= 1

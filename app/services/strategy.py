@@ -36,13 +36,25 @@ class StrategyService:
     def extract_tags(self, *values: str | None) -> list[str]:
         return self.extractor.extract(" ".join(value or "" for value in values))
 
+    def _event_tags(self, event: DysregulationEvent, cutoff: date) -> set[str]:
+        report = getattr(event, "trigger_report", None)
+        if report is not None:
+            if report.recorded_at.date() > cutoff:
+                return set(self.extract_tags(event.tipo_evento, event.intensidad))
+            persisted = {tag.tag for tag in report.tags}
+            return persisted | set(self.extract_tags(event.tipo_evento, event.intensidad))
+        return set(self.extract_tags(event.tipo_evento, event.detonante_gatillante, event.intensidad))
+
     def _current_tags(self, case: Case, cutoff: date, features: dict) -> set[str]:
         values = [case.perfil_sensorial_predominante]
         latest = max((event for event in case.dysregulation_events if event.fecha_hora.date() <= cutoff), key=lambda event: event.fecha_hora, default=None)
         if latest:
-            values.extend((latest.tipo_evento, latest.detonante_gatillante, latest.intensidad))
+            values.extend((latest.tipo_evento, latest.intensidad))
         values.extend((features.get("regulation_latest"), features.get("wake_state_latest"), features.get("latest_session_initial_alert")))
-        return set(self.extract_tags(*values))
+        tags = set(self.extract_tags(*values))
+        if latest:
+            tags |= self._event_tags(latest, cutoff)
+        return tags
 
     def recommend(self, case: Case, cutoff: date, features: dict) -> dict:
         events = sorted((event for event in case.dysregulation_events if event.fecha_hora.date() <= cutoff), key=lambda event: event.fecha_hora)
@@ -51,7 +63,7 @@ class StrategyService:
         previous = [event for event in events if current is None or event.fecha_hora < current.fecha_hora]
         ranked = []
         for event in previous:
-            tags = set(self.extract_tags(case.perfil_sensorial_predominante, event.tipo_evento, event.detonante_gatillante, event.intensidad))
+            tags = set(self.extract_tags(case.perfil_sensorial_predominante)) | self._event_tags(event, cutoff)
             matched = sorted(current_tags & tags)
             similarity = len(matched) / max(len(current_tags), 1)
             outcome = self._outcome(event.resultado_estrategia)

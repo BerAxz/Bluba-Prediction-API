@@ -49,7 +49,10 @@ def test_confidence_components_and_monotonic_coverage(tmp_path):
             b = service.calculate(model, case, cutoff, one_missing)
             c = service.calculate(model, case, cutoff, three_missing)
             assert a.confidence > b.confidence > c.confidence
-            assert a.components.keys() == {"data_coverage", "recency", "history_depth"}
+            assert a.components.keys() == {
+                "data_coverage", "recency", "history_depth",
+                "model_stability", "effective_sample_size",
+            }
             assert a.data_coverage > b.data_coverage > c.data_coverage
             assert a.recency == b.recency == c.recency
             assert a.history_depth == b.history_depth == c.history_depth
