@@ -37,6 +37,7 @@ class DailyFollowup(Base):
     estado_gastrointestinal: Mapped[str | None] = mapped_column(String(100), nullable=True)
     nivel_regulacion_general_dia: Mapped[str | None] = mapped_column(String(150), nullable=True)
     latent_risk_probability: Mapped[float | None] = mapped_column(nullable=True)
+    adaptive_response_id: Mapped[int | None] = mapped_column(ForeignKey("adaptive_responses.id", ondelete="SET NULL"), nullable=True, index=True)
     case: Mapped["Case"] = relationship(back_populates="daily_followups")
 
 class DysregulationEvent(Base):
@@ -50,3 +51,18 @@ class DysregulationEvent(Base):
     estrategia_calma_aplicada: Mapped[str] = mapped_column(Text, nullable=False)
     resultado_estrategia: Mapped[str] = mapped_column(String(150), nullable=False)
     case: Mapped["Case"] = relationship(back_populates="dysregulation_events")
+
+class AdaptiveResponse(Base):
+    __tablename__ = "adaptive_responses"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id_caso", ondelete="CASCADE"), index=True)
+    prediction_id: Mapped[int | None] = mapped_column(ForeignKey("predictions.id", ondelete="SET NULL"), nullable=True, index=True)
+    question_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    feature_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    raw_answer: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_value: Mapped[str] = mapped_column(String(150), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    source: Mapped[str] = mapped_column(String(100), nullable=False)
+    client_response_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

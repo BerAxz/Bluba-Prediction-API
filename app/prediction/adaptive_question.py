@@ -31,8 +31,13 @@ class AdaptiveQuestionService:
         "gastrointestinal": "gastrointestinal_latest",
         "medication_adherence": "medication_adherence_latest",
     }
-    HIGH_VALUE_THRESHOLD = 0.10
-    SUFFICIENT_CONFIDENCE = 0.75
+    POSSIBLE_VALUES = {
+        "sleep_quality": ("Reparador", "Excelente", "Interrumpido", "Dificultad de Conciliación"),
+        "wake_state": ("Tranquilo/Alegre", "Irritable/Llorando", "Cansado/Con Sueño"),
+        "regulation": ("Excelente", "Estable con Apoyo", "Desregulación Frecuente", "Alto Riesgo de Desregulación"),
+        "gastrointestinal": ("Normal", "Estreñimiento", "Diarrea"),
+        "medication_adherence": ("Adherente", "Parcial", "No Aplica"),
+    }
 
     def _latest_date(self, case: Case, field: str, cutoff: date):
         dates = [record.fecha for record in case.daily_followups if record.fecha <= cutoff and getattr(record, field) not in (None, "")]
@@ -41,36 +46,33 @@ class AdaptiveQuestionService:
     def recommend(self, model: LogisticRiskModel, case: Case, cutoff: date, features: dict, generator: QuestionGenerator | None = None) -> dict:
         if not isinstance(model, LogisticRiskModel):
             return self._no_question()
-        importances = ConfidenceService()._importance(model)
-        template_importances = {}
-        for variable in self.QUESTIONS:
-            base = self.FEATURE_NAMES[variable].removesuffix("_latest")
-            template_importances[variable] = importances.get(base, 0.0) + importances.get(base + "_missingness", 0.0)
-        maximum = max(template_importances.values(), default=0.0) or 1.0
+        confidence_service = ConfidenceService()
+        group_importance = confidence_service.group_importance(model)
+        variable_groups = {"sleep_quality": "sleep", "wake_state": "wake", "regulation": "regulation", "gastrointestinal": "gastrointestinal", "medication_adherence": "medication"}
         candidates = []
         for variable, question in self.QUESTIONS.items():
             feature_name = self.FEATURE_NAMES[variable]
             latest = self._latest_date(case, self.SOURCE_FIELDS[variable], cutoff)
             if features.get(feature_name) in (None, "__MISSING__") or features.get(f"{feature_name}_is_missing") is True:
-                missingness_penalty = 1.0
-                recency_need = 1.0
                 reason_type = "missing"
             elif latest is not None and (cutoff - latest).days > 1:
-                age = (cutoff - latest).days
-                missingness_penalty = min(1.0, 0.5 + age / 14)
-                recency_need = min(1.0, age / 7)
                 reason_type = "old"
             else:
                 continue
-            importance = template_importances[variable] / maximum
-            information_value = importance * missingness_penalty * recency_need
-            candidates.append((information_value, variable, question, importance, reason_type))
+            probabilities = []
+            for value in self.POSSIBLE_VALUES[variable]:
+                scenario = dict(features)
+                scenario[feature_name] = value
+                scenario[f"{feature_name}_is_missing"] = False
+                probabilities.append(model.predict_probability(scenario))
+            prediction_range = max(probabilities) - min(probabilities)
+            coverage_penalty = next((item["coverage_penalty"] for item in confidence_service.calculate(model, case, cutoff, features).missing_features if item["feature"] == feature_name.removesuffix("_latest")), 0.0)
+            normalized_coverage_penalty = coverage_penalty / max(group_importance[variable_groups[variable]], 1e-12)
+            information_value = 0.7 * prediction_range + 0.3 * normalized_coverage_penalty
+            candidates.append((information_value, variable, question, group_importance[variable_groups[variable]], reason_type, min(probabilities), max(probabilities), prediction_range))
         if not candidates:
             return self._no_question()
-        information_value, variable, question, importance, reason_type = max(candidates, key=lambda item: (item[0], item[1]))
-        confidence = ConfidenceService().calculate(model, case, cutoff, features).confidence
-        if information_value < self.HIGH_VALUE_THRESHOLD and confidence >= self.SUFFICIENT_CONFIDENCE:
-            return self._no_question()
+        information_value, variable, question, importance, reason_type, minimum, maximum, prediction_range = max(candidates, key=lambda item: (item[0], item[1]))
         generator = generator or question_generator()
         return {
             "needs_more_information": True,
@@ -78,6 +80,10 @@ class AdaptiveQuestionService:
             "importance": round(importance, 6),
             "question": generator.generate(variable, question, {"signals": [variable]}),
             "reason": "Es el dato faltante que más aumentaría la calidad de la estimación." if reason_type == "missing" else "Es el dato más antiguo de alto valor y actualizarlo mejoraría la calidad de la estimación.",
+            "question_id": f"{case.id_caso}:{variable}",
+            "information_value": round(information_value, 6),
+            "possible_risk_range": {"min": round(minimum, 6), "max": round(maximum, 6)},
+            "prediction_range": round(prediction_range, 6),
         }
 
     def _no_question(self) -> dict:

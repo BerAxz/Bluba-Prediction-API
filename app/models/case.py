@@ -18,3 +18,4 @@ class Case(Base):
     sessions: Mapped[list["ProfessionalSession"]] = relationship(back_populates="case", cascade="all, delete-orphan")
     daily_followups: Mapped[list["DailyFollowup"]] = relationship(back_populates="case", cascade="all, delete-orphan")
     dysregulation_events: Mapped[list["DysregulationEvent"]] = relationship(back_populates="case", cascade="all, delete-orphan")
+    adaptive_responses: Mapped[list["AdaptiveResponse"]] = relationship(cascade="all, delete-orphan")
