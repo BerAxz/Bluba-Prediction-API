@@ -23,11 +23,21 @@ La activación de `.venv` es necesaria para que `alembic`, `python` y `uvicorn` 
 
 ## Endpoints
 
+El contrato completo está disponible en [openapi.yaml](openapi.yaml). FastAPI también publica el documento generado en `/openapi.json` y la interfaz interactiva en `/docs`.
+
 - `GET /health`
 - `GET /cases`
 - `GET /cases/{case_id}`
 - `GET /cases/{case_id}/timeline`
 - `GET /cases/{case_id}/features?cutoff=YYYY-MM-DD`
+- `POST /cases/{case_id}/dysregulations`
+- `GET /cases/{case_id}/dysregulations`
+- `GET /cases/{case_id}/dysregulations/{event_id}`
+- `GET /cases/{case_id}/predictions/latest/change-explanation`
+- `POST /cases/{case_id}/interventions`
+- `GET /cases/{case_id}/interventions`
+- `PATCH /cases/{case_id}/interventions/{intervention_id}/outcome`
+- `GET /cases/{case_id}/interventions/effectiveness`
 
 La importación es transaccional, valida columnas, fechas y referencias, y puede ejecutarse varias veces sin duplicar registros.
 
@@ -47,6 +57,21 @@ python -m app.cli clear-synthetic
 Cada día sintético conserva `latent_risk_probability` únicamente para evaluar el simulador. Esta variable no forma parte de los features ni de las respuestas del endpoint de features.
 
 ## Modelo de riesgo
+
+El modelo iterativo `logistic-risk-v4-statistical` incluye los contadores históricos `NOISE`, `TRANSITION` y `AUDITORY`, junto con `sensory_trigger_history_match`. Se construyen respetando `recorded_at <= cutoff`; los eventos legacy sin reporte usan el extractor local sobre `detonante_gatillante`. Después de agregar o recalcular tags, ejecutar:
+
+```bash
+python -m app.cli analyze-historical-triggers
+python -m app.cli train-model --source REAL --seed 42
+```
+
+Para revisar la calidad de la información, la suficiencia longitudinal y el consumo estimado de OpenAI:
+
+```bash
+python -m app.cli audit-tags
+python -m app.cli audit-training-data --source REAL
+python -m app.cli ai-usage
+```
 
 Entrenamiento de demo (por defecto se recomienda `SYNTHETIC`):
 
@@ -80,7 +105,9 @@ GET /cases/{case_id}/predictions/latest/explanation/text
 
 Con OpenAI deshabilitado devuelve un template local.
 
-`confidence` es independiente de `risk_probability`: mide cobertura ponderada por importancia aprendida, recencia e historial individual. Los inputs faltantes que reducen confidence quedan registrados en `prediction_missing_features`.
+`confidence` mide calidad de evidencia, no el nivel de riesgo. Combina cobertura, recencia, profundidad longitudinal y estabilidad del modelo. La profundidad usa un tamaño muestral efectivo con decaimiento temporal de 180 días, por lo que distingue un mes de tres años sin asumir que datos muy antiguos valen igual que los recientes. `probability_interval` agrega la varianza del bootstrap por niño y la incertidumbre del historial efectivo; es una estimación aproximada al 95 %, no una validación clínica. Los inputs faltantes quedan registrados en `prediction_missing_features`.
+
+El 25 % de los niños se reserva para calibración sin solapamiento con entrenamiento. La calibración y el umbral sensible al costo (`FN=5`, `FP=1`) solo se activan con al menos 10 positivos y 20 negativos reservados. Si no hay evidencia suficiente, el metadata informa `INSUFFICIENT_HELD_OUT_LABELS`, no calibra y conserva el umbral de respaldo `0.5`.
 
 Para solicitar el dato de mayor valor informativo:
 
@@ -95,5 +122,35 @@ Para consultar estrategias históricas del mismo caso:
 ```bash
 curl 'http://localhost:8000/cases/PAC-001/strategies?cutoff=2026-07-31'
 ```
+
+Para registrar una nueva desregulación:
+
+```bash
+curl -X POST http://localhost:8000/cases/PAC-001/dysregulations \
+  -H 'Content-Type: application/json' \
+  -d '{"occurred_at":"2026-08-25T14:20:00-04:00","type":"Desregulación","intensity":"Alta","suspected_trigger_text":"Cambiamos de sala y había demasiado ruido.","strategy_applied":"Se trasladó a un espacio tranquilo","strategy_result":"Regulación Exitosa","reported_by_type":"FAMILY","client_event_id":"frontend-event-123"}'
+```
+
+El historial dedicado acepta `limit`, `offset`, `from`, `to`, `intensity` y `order=asc|desc`:
+
+```text
+GET /cases/PAC-001/dysregulations?limit=20&order=desc
+```
+
+La comparación entre la predicción actual y la anterior está disponible en:
+
+```text
+GET /cases/PAC-001/predictions/latest/change-explanation
+```
+
+Para evaluar prevención sin inferir causalidad antes de tiempo, cada acción aplicada puede vincularse con una predicción y luego registrar su resultado:
+
+```bash
+curl -X POST http://localhost:8000/cases/PAC-001/interventions \
+  -H 'Content-Type: application/json' \
+  -d '{"occurred_at":"2026-08-26T10:00:00-04:00","intervention_type":"PAUSA_SENSORIAL","description":"Traslado a espacio de baja estimulación","adherence":"APPLIED","prediction_id":1,"client_intervention_id":"intervention-123"}'
+```
+
+`GET /cases/{case_id}/interventions/effectiveness` resume resultados observados por tipo de intervención. Siempre devuelve `causal_effect_estimated=false`: sin grupo de comparación y suficiente seguimiento solo corresponde análisis descriptivo.
 
 Solo se consideran eventos anteriores al cutoff del caso. Las estrategias se extraen literalmente de esos eventos y se ordenan por similitud de señales, resultado y recencia; nunca se inventan recomendaciones.

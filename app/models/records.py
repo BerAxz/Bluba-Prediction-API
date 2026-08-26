@@ -50,7 +50,51 @@ class DysregulationEvent(Base):
     detonante_gatillante: Mapped[str] = mapped_column(Text, nullable=False)
     estrategia_calma_aplicada: Mapped[str] = mapped_column(Text, nullable=False)
     resultado_estrategia: Mapped[str] = mapped_column(String(150), nullable=False)
+    client_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     case: Mapped["Case"] = relationship(back_populates="dysregulation_events")
+    trigger_report: Mapped["DysregulationTriggerReport | None"] = relationship(
+        back_populates="event", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class DysregulationTriggerReport(Base):
+    __tablename__ = "dysregulation_trigger_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id_caso", ondelete="CASCADE"), index=True)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("dysregulation_events.id_evento", ondelete="CASCADE"), unique=True, index=True
+    )
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    reported_by_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    analysis_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    analysis_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    analysis_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    event: Mapped["DysregulationEvent"] = relationship(back_populates="trigger_report")
+    case: Mapped["Case"] = relationship(back_populates="trigger_reports")
+    tags: Mapped[list["DysregulationTriggerTag"]] = relationship(
+        back_populates="trigger_report", cascade="all, delete-orphan"
+    )
+
+
+class DysregulationTriggerTag(Base):
+    __tablename__ = "dysregulation_trigger_tags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trigger_report_id: Mapped[int] = mapped_column(
+        ForeignKey("dysregulation_trigger_reports.id", ondelete="CASCADE"), index=True
+    )
+    tag: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    extractor: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    trigger_report: Mapped["DysregulationTriggerReport"] = relationship(back_populates="tags")
 
 class AdaptiveResponse(Base):
     __tablename__ = "adaptive_responses"
@@ -66,3 +110,25 @@ class AdaptiveResponse(Base):
     source: Mapped[str] = mapped_column(String(100), nullable=False)
     client_response_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class InterventionRecord(Base):
+    __tablename__ = "intervention_records"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(ForeignKey("cases.id_caso", ondelete="CASCADE"), index=True)
+    prediction_id: Mapped[int | None] = mapped_column(ForeignKey("predictions.id", ondelete="SET NULL"), nullable=True, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    intervention_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    adherence: Mapped[str] = mapped_column(String(30), nullable=False)
+    outcome_observed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    outcome_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    client_intervention_id: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    case: Mapped["Case"] = relationship(back_populates="interventions")
+    prediction: Mapped["Prediction | None"] = relationship(back_populates="interventions")

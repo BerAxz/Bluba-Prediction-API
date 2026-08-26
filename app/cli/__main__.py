@@ -1,12 +1,18 @@
 import argparse
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 import pandas as pd
 from sqlalchemy import select
 from app.db.session import SessionLocal
-from app.models import Case, DataOrigin, DailyFollowup, DysregulationEvent, Goal, ProfessionalSession
+from app.core.config import settings
+from app.models import Case, DataOrigin, DailyFollowup, DysregulationEvent, DysregulationTriggerReport, DysregulationTriggerTag, Goal, ProfessionalSession
 from app.synthetic.service import clear_synthetic, generate_synthetic
 from app.prediction.training import train_model
+from app.services.trigger_analysis import trigger_analyzer
+from app.services.tag_quality import summarize_tag_quality
+from app.services.ai_usage import summarize_openai_usage
+from app.services.training_data_audit import audit_training_data
 
 FILES = {
     "cases": ("1_casos_anonimizados.csv", ["id_caso", "rango_edad", "diagnostico_principal", "perfil_sensorial_predominante"]),
@@ -49,6 +55,49 @@ def import_data(directory: Path):
         counts["cases"] = len(frames["cases"])
     return counts
 
+
+def analyze_historical_triggers() -> dict:
+    analyzed_count = 0
+    tag_count = 0
+    analyzer = trigger_analyzer()
+    with SessionLocal.begin() as db:
+        events = db.scalars(
+            select(DysregulationEvent).where(
+                DysregulationEvent.detonante_gatillante.is_not(None),
+                DysregulationEvent.detonante_gatillante != "",
+                ~DysregulationEvent.trigger_report.has(),
+            )
+        ).all()
+        for event in events:
+            result = analyzer.analyze(event.detonante_gatillante or "")
+            recorded_at = event.fecha_hora
+            report = DysregulationTriggerReport(
+                case_id=event.id_caso,
+                event_id=event.id_evento,
+                raw_text=event.detonante_gatillante or "",
+                reported_by_type="OTHER",
+                observed_at=event.fecha_hora,
+                recorded_at=recorded_at,
+                analysis_status=result.status,
+                analysis_model=result.model,
+                analysis_version=result.version,
+                created_at=recorded_at,
+                updated_at=datetime.now(UTC).replace(tzinfo=None),
+            )
+            report.tags.extend(
+                DysregulationTriggerTag(
+                    tag=item.tag,
+                    confidence=item.confidence,
+                    extractor=result.extractor,
+                    created_at=recorded_at,
+                )
+                for item in result.tags
+            )
+            db.add(report)
+            analyzed_count += 1
+            tag_count += len(result.tags)
+    return {"events_analyzed": analyzed_count, "tags_created": tag_count}
+
 def main():
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -62,6 +111,11 @@ def main():
     train.add_argument("--source", choices=("SYNTHETIC", "REAL", "COMBINED"), default="SYNTHETIC")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
+    sub.add_parser("analyze-historical-triggers")
+    sub.add_parser("audit-tags")
+    sub.add_parser("ai-usage")
+    audit_training = sub.add_parser("audit-training-data")
+    audit_training.add_argument("--source", choices=("SYNTHETIC", "REAL", "COMBINED"), default="REAL")
     args = parser.parse_args()
     try:
         if args.command == "import-data":
@@ -70,6 +124,20 @@ def main():
         elif args.command == "generate-synthetic":
             counts = generate_synthetic(args.cases, args.days, args.seed)
             label = "Generación sintética completada:"
+        elif args.command == "analyze-historical-triggers":
+            counts = analyze_historical_triggers()
+            label = "Análisis histórico de detonantes completado:"
+        elif args.command == "audit-tags":
+            with SessionLocal() as db:
+                counts = summarize_tag_quality(db)
+            label = "AuditorÃ­a de tags:"
+        elif args.command == "ai-usage":
+            counts = summarize_openai_usage(settings.openai_usage_log)
+            label = "Consumo estimado de OpenAI:"
+        elif args.command == "audit-training-data":
+            with SessionLocal() as db:
+                counts = audit_training_data(db, args.source)
+            label = "AuditorÃ­a de datos de entrenamiento:"
         else:
             if args.command == "clear-synthetic":
                 counts = {"cases_removed": clear_synthetic()}

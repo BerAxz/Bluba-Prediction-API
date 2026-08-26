@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from app.nlp.services import (
     KeywordTextSignalExtractor,
@@ -10,6 +11,7 @@ from app.nlp.services import (
     text_signal_extractor,
 )
 from app.services.strategy import StrategyService
+from app.services.ai_usage import record_openai_usage, summarize_openai_usage
 
 
 class FakeResponse:
@@ -67,3 +69,16 @@ def test_openai_disabled_uses_keyword_fallback(monkeypatch):
     from app.core.config import settings
     monkeypatch.setattr(settings, "openai_enabled", False)
     assert isinstance(text_signal_extractor(), KeywordTextSignalExtractor)
+
+
+def test_openai_usage_is_estimated_from_response_tokens(tmp_path):
+    response = SimpleNamespace(usage=SimpleNamespace(input_tokens=1000, output_tokens=500))
+    path = tmp_path / "usage.jsonl"
+
+    record_openai_usage(response, "gpt-4o-mini", "test", path)
+    summary = summarize_openai_usage(path)
+
+    assert summary["requests"] == 1
+    assert summary["input_tokens"] == 1000
+    assert summary["output_tokens"] == 500
+    assert summary["estimated_cost_usd"] == 0.00045

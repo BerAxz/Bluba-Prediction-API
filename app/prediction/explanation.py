@@ -24,12 +24,16 @@ class PredictionExplanationService:
             return []
         encoder = model.pipeline.named_steps["one_hot"]
         classifier = model.pipeline.named_steps["classifier"]
-        frame = pd.DataFrame([{name: str(features.get(name, "__MISSING__")) for name in FEATURE_NAMES}], columns=FEATURE_NAMES)
+        model_features = tuple(getattr(encoder, "feature_names_in_", FEATURE_NAMES))
+        frame = pd.DataFrame(
+            [{name: str(features.get(name, "__MISSING__")) for name in model_features}],
+            columns=model_features,
+        )
         encoded = encoder.transform(frame)
         coefficients = classifier.coef_[0]
         grouped: dict[str, dict] = defaultdict(lambda: {"contribution": 0.0, "values": []})
         offset = 0
-        for feature, categories in zip(FEATURE_NAMES, encoder.categories_):
+        for feature, categories in zip(model_features, encoder.categories_):
             category_count = len(categories)
             active = encoded[0, offset:offset + category_count]
             active_indexes = active.nonzero()[1] if hasattr(active, "nonzero") else []

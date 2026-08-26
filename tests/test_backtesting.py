@@ -34,6 +34,9 @@ def test_backtesting_uses_only_point_in_time_examples(tmp_path: Path):
             "average_confidence",
         }
         assert report["real_events"] == []
+        assert report["metrics_by_case"]
+        assert report["metrics_by_trajectory"]
+        assert report["metrics_by_coverage"]
         assert (tmp_path / "backtesting_latest.json").exists()
     finally:
         clear_synthetic()

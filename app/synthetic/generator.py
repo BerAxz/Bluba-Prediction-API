@@ -64,7 +64,15 @@ class SyntheticDataGenerator:
         coverage = self.random.uniform(*COVERAGE[coverage_profile])
         start = date(2026, 1, 1) + timedelta(days=self.random.randrange(90))
         trigger_day = self.random.randrange(max(1, days // 3), max(2, days * 2 // 3)) if trajectory == "SUDDEN_TRIGGER" else None
-        case = Case(id_caso=case_id, rango_edad=self.random.choice(("3-4 años", "5-6 años", "7-8 años", "9-10 años")), diagnostico_principal="Trastorno del Espectro Autista (TEA)", perfil_sensorial_predominante=profile, data_origin=DataOrigin.SYNTHETIC)
+        case = Case(
+            id_caso=case_id,
+            rango_edad=self.random.choice(("3-4 años", "5-6 años", "7-8 años", "9-10 años")),
+            diagnostico_principal="Trastorno del Espectro Autista (TEA)",
+            perfil_sensorial_predominante=profile,
+            data_origin=DataOrigin.SYNTHETIC,
+            synthetic_trajectory=trajectory,
+            synthetic_coverage_profile=coverage_profile,
+        )
         daily, sessions, events = [], [], []
         prior_events = 0
         event_type, trigger, strategy, result = self._profile_trigger(profile)

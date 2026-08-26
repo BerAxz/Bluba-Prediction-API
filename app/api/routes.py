@@ -1,25 +1,140 @@
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
 from app.repositories.cases import get_case, list_cases
-from app.models import AdaptiveResponse, DailyFollowup, Prediction
-from app.schemas.case import AdaptivePredictionOut, AdaptiveQuestionOut, AdaptiveResponseIn, BacktestingRunRequest, CaseOut, ExplanationTextOut, FeaturesOut, PredictRequest, PredictionExplanationItem, PredictionOut, StrategiesOut, TimelineItem
+from app.models import (
+    AdaptiveResponse,
+    DailyFollowup,
+    DysregulationEvent,
+    DysregulationTriggerReport,
+    DysregulationTriggerTag,
+    InterventionRecord,
+    Prediction,
+)
+from app.schemas.case import (
+    AdaptivePredictionOut,
+    AdaptiveQuestionOut,
+    AdaptiveResponseIn,
+    BacktestingRunRequest,
+    CaseOut,
+    DysregulationCreateIn,
+    DysregulationCreateOut,
+    DysregulationDetailOut,
+    DysregulationEventApiOut,
+    DysregulationHistoryOut,
+    DysregulationStrategyOut,
+    ExplanationTextOut,
+    FeaturesOut,
+    PredictRequest,
+    PredictionExplanationItem,
+    PredictionOut,
+    PredictionSnapshotOut,
+    RiskChangeExplanationOut,
+    StrategiesOut,
+    TimelineItem,
+    TriggerReportOut,
+    TriggerSummaryOut,
+    TriggerTagOut,
+    InterventionCreateIn,
+    InterventionOutcomeIn,
+    InterventionOut,
+    InterventionEffectivenessOut,
+)
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
 from app.prediction.service import predict_case
 from app.prediction.adaptive_question import AdaptiveQuestionService
 from app.prediction.risk_model import load_model
-from pathlib import Path
 from app.services.strategy import StrategyService
 from app.nlp.services import explanation_generator, text_signal_extractor
 from app.prediction.backtesting import BacktestingService
+from app.prediction.risk_change import RiskChangeExplanationService, feature_label
+from app.services.trigger_analysis import KeywordTriggerAnalyzer, trigger_analyzer
 
 router = APIRouter()
 
 def _prediction_out(prediction: Prediction) -> dict:
-    return {"case_id": prediction.case_id, "cutoff": prediction.data_cutoff.date(), "risk_probability": float(prediction.risk_probability), "confidence": float(prediction.confidence), "risk_level": prediction.risk_level, "wallet_score": int(prediction.wallet_score), "model_version": prediction.model_version, "training_source": "SYNTHETIC"}
+    interval = None
+    if prediction.interval_lower is not None and prediction.interval_upper is not None:
+        interval = {"lower": float(prediction.interval_lower), "upper": float(prediction.interval_upper), "level": 0.95}
+    return {
+        "case_id": prediction.case_id,
+        "cutoff": prediction.data_cutoff.date(),
+        "risk_probability": float(prediction.risk_probability),
+        "probability_interval": interval,
+        "confidence": float(prediction.confidence),
+        "risk_level": prediction.risk_level,
+        "wallet_score": int(prediction.wallet_score),
+        "decision_threshold": float(prediction.decision_threshold) if prediction.decision_threshold is not None else None,
+        "alert_triggered": prediction.alert_triggered,
+        "model_version": prediction.model_version,
+        "training_source": "SYNTHETIC",
+    }
+
+
+def _naive_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _trigger_report_out(report: DysregulationTriggerReport | None, event: DysregulationEvent) -> dict:
+    if report is not None:
+        return {
+            "raw_text": report.raw_text,
+            "analysis_status": report.analysis_status,
+            "reported_by_type": report.reported_by_type,
+            "observed_at": report.observed_at,
+            "recorded_at": report.recorded_at,
+            "analysis_model": report.analysis_model,
+            "analysis_version": report.analysis_version,
+            "tags": [{"tag": tag.tag, "confidence": float(tag.confidence) if tag.confidence is not None else None} for tag in report.tags],
+        }
+    text = event.detonante_gatillante
+    legacy_tags = KeywordTriggerAnalyzer().analyze(text).tags if text else []
+    return {
+        "raw_text": text,
+        "analysis_status": "LEGACY" if text else "NOT_REPORTED",
+        "reported_by_type": None,
+        "observed_at": event.fecha_hora,
+        "recorded_at": event.fecha_hora,
+        "analysis_model": None,
+        "analysis_version": None,
+        "tags": [{"tag": tag.tag, "confidence": tag.confidence} for tag in legacy_tags],
+    }
+
+
+def _event_out(event: DysregulationEvent) -> dict:
+    return {
+        "id": event.id_evento,
+        "case_id": event.id_caso,
+        "occurred_at": event.fecha_hora,
+        "type": event.tipo_evento,
+        "intensity": event.intensidad,
+        "client_event_id": event.client_event_id,
+    }
+
+
+def _intervention_out(intervention: InterventionRecord) -> dict:
+    return {
+        "id": intervention.id,
+        "case_id": intervention.case_id,
+        "prediction_id": intervention.prediction_id,
+        "occurred_at": intervention.occurred_at,
+        "recorded_at": intervention.recorded_at,
+        "intervention_type": intervention.intervention_type,
+        "description": intervention.description,
+        "adherence": intervention.adherence,
+        "outcome_observed_at": intervention.outcome_observed_at,
+        "outcome": intervention.outcome,
+        "outcome_notes": intervention.outcome_notes,
+        "client_intervention_id": intervention.client_intervention_id,
+    }
 @router.get("/health")
 def health(): return {"status": "ok"}
 @router.get("/cases", response_model=list[CaseOut])
@@ -34,6 +149,180 @@ def timeline(case_id: str, db: Session = Depends(get_db)):
     result = get_case(db, case_id)
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     return case_timeline(result)
+
+
+@router.post("/cases/{case_id}/dysregulations", response_model=DysregulationCreateOut, status_code=201)
+def create_dysregulation(case_id: str, payload: DysregulationCreateIn, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    duplicate = db.scalar(
+        select(DysregulationEvent)
+        .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
+        .where(DysregulationEvent.client_event_id == payload.client_event_id)
+    )
+    if duplicate is not None:
+        if duplicate.id_caso != case_id:
+            raise HTTPException(status_code=409, detail="client_event_id belongs to another case")
+        return {
+            "event": _event_out(duplicate),
+            "trigger_report": _trigger_report_out(duplicate.trigger_report, duplicate) if duplicate.trigger_report else None,
+        }
+
+    occurred_at = _naive_utc(payload.occurred_at)
+    raw_text = payload.suspected_trigger_text.strip() if payload.suspected_trigger_text else None
+    event = DysregulationEvent(
+        id_evento=f"EVT-{uuid4().hex}",
+        id_caso=case_id,
+        fecha_hora=occurred_at,
+        tipo_evento=payload.type.strip(),
+        intensidad=payload.intensity.strip(),
+        detonante_gatillante=raw_text or "",
+        estrategia_calma_aplicada=payload.strategy_applied.strip(),
+        resultado_estrategia=payload.strategy_result.strip(),
+        client_event_id=payload.client_event_id.strip(),
+    )
+    db.add(event)
+    db.flush()
+
+    report = None
+    if raw_text:
+        analyzed = trigger_analyzer().analyze(raw_text)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        report = DysregulationTriggerReport(
+            case_id=case_id,
+            event_id=event.id_evento,
+            raw_text=raw_text,
+            reported_by_type=payload.reported_by_type,
+            observed_at=occurred_at,
+            recorded_at=now,
+            analysis_status=analyzed.status,
+            analysis_model=analyzed.model,
+            analysis_version=analyzed.version,
+            created_at=now,
+            updated_at=now,
+        )
+        report.tags.extend(
+            DysregulationTriggerTag(
+                tag=item.tag,
+                confidence=item.confidence,
+                extractor=analyzed.extractor,
+                created_at=now,
+            )
+            for item in analyzed.tags
+        )
+        db.add(report)
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        duplicate = db.scalar(
+            select(DysregulationEvent)
+            .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
+            .where(DysregulationEvent.client_event_id == payload.client_event_id)
+        )
+        if duplicate is not None:
+            if duplicate.id_caso != case_id:
+                raise HTTPException(status_code=409, detail="client_event_id belongs to another case")
+            return {
+                "event": _event_out(duplicate),
+                "trigger_report": _trigger_report_out(duplicate.trigger_report, duplicate) if duplicate.trigger_report else None,
+            }
+        raise HTTPException(status_code=409, detail="Could not create dysregulation event") from exc
+
+    db.refresh(event)
+    if report is not None:
+        db.refresh(report)
+    return {
+        "event": _event_out(event),
+        "trigger_report": _trigger_report_out(report, event) if report is not None else None,
+    }
+
+
+@router.get("/cases/{case_id}/dysregulations", response_model=DysregulationHistoryOut)
+def list_dysregulations(
+    case_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    from_date: date | None = Query(None, alias="from"),
+    to_date: date | None = Query(None, alias="to"),
+    intensity: str | None = Query(None),
+    order: Literal["asc", "desc"] = Query("desc"),
+    db: Session = Depends(get_db),
+):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(status_code=422, detail="from must be before or equal to to")
+
+    filters = [DysregulationEvent.id_caso == case_id]
+    if from_date:
+        filters.append(DysregulationEvent.fecha_hora >= datetime.combine(from_date, time.min))
+    if to_date:
+        filters.append(DysregulationEvent.fecha_hora < datetime.combine(to_date + timedelta(days=1), time.min))
+    if intensity:
+        filters.append(DysregulationEvent.intensidad == intensity)
+
+    total = db.scalar(select(func.count()).select_from(DysregulationEvent).where(*filters)) or 0
+    ordering = DysregulationEvent.fecha_hora.asc() if order == "asc" else DysregulationEvent.fecha_hora.desc()
+    tie_breaker = DysregulationEvent.id_evento.asc() if order == "asc" else DysregulationEvent.id_evento.desc()
+    events = db.scalars(
+        select(DysregulationEvent)
+        .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
+        .where(*filters)
+        .order_by(ordering, tie_breaker)
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    items = []
+    for event in events:
+        report = _trigger_report_out(event.trigger_report, event)
+        items.append({
+            "event_id": event.id_evento,
+            "occurred_at": event.fecha_hora,
+            "type": event.tipo_evento,
+            "intensity": event.intensidad,
+            "suspected_trigger": {"raw_text": report["raw_text"], "tags": [tag["tag"] for tag in report["tags"]]},
+            "strategy": {"description": event.estrategia_calma_aplicada, "result": event.resultado_estrategia},
+        })
+    return {"case_id": case_id, "total": total, "items": items}
+
+
+@router.get("/cases/{case_id}/dysregulations/{event_id}", response_model=DysregulationDetailOut)
+def dysregulation_detail(case_id: str, event_id: str, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    event = db.scalar(
+        select(DysregulationEvent)
+        .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
+        .where(DysregulationEvent.id_evento == event_id, DysregulationEvent.id_caso == case_id)
+    )
+    if event is None:
+        raise HTTPException(status_code=404, detail="Dysregulation event not found")
+
+    previous_prediction = db.scalar(
+        select(Prediction)
+        .where(Prediction.case_id == case_id, Prediction.data_cutoff < event.fecha_hora)
+        .order_by(Prediction.data_cutoff.desc(), Prediction.prediction_time.desc(), Prediction.id.desc())
+        .limit(1)
+    )
+    prediction_before = None
+    if previous_prediction is not None:
+        prediction_before = {
+            "id": previous_prediction.id,
+            "risk_probability": float(previous_prediction.risk_probability),
+            "confidence": float(previous_prediction.confidence),
+            "created_at": previous_prediction.prediction_time,
+            "model_version": previous_prediction.model_version,
+        }
+    report = _trigger_report_out(event.trigger_report, event)
+    return {
+        "event": _event_out(event),
+        "trigger_analysis": report,
+        "strategy": {"description": event.estrategia_calma_aplicada, "result": event.resultado_estrategia},
+        "context": {"prediction_before_event": prediction_before},
+    }
 
 @router.get("/cases/{case_id}/features", response_model=FeaturesOut)
 def features(case_id: str, cutoff: date = Query(..., description="Fecha de corte inclusiva (YYYY-MM-DD)"), db: Session = Depends(get_db)):
@@ -62,9 +351,10 @@ def latest_prediction(case_id: str, db: Session = Depends(get_db)):
     result = _prediction_out(prediction)
     try:
         model = load_model(Path("artifacts") / "model.joblib")
-        confidence = __import__("app.prediction.confidence", fromlist=["ConfidenceService"]).ConfidenceService().calculate(model, case, prediction.data_cutoff.date(), FeatureBuilder().build(case, prediction.data_cutoff.date())["features"])
+        confidence = __import__("app.prediction.confidence", fromlist=["ConfidenceService"]).ConfidenceService().calculate(model, case, prediction.data_cutoff, FeatureBuilder().build(case, prediction.data_cutoff)["features"])
         result["components"] = confidence.components
         result["missing_features"] = confidence.missing_features
+        result["probability_interval"] = confidence.probability_interval
     except (FileNotFoundError, TypeError, ValueError):
         pass
     return result
@@ -88,7 +378,7 @@ def data_quality(case_id: str, db: Session = Depends(get_db)):
     if prediction is not None:
         try:
             model = load_model(Path("artifacts") / "model.joblib")
-            confidence = __import__("app.prediction.confidence", fromlist=["ConfidenceService"]).ConfidenceService().calculate(model, case, prediction.data_cutoff.date(), FeatureBuilder().build(case, prediction.data_cutoff.date())["features"])
+            confidence = __import__("app.prediction.confidence", fromlist=["ConfidenceService"]).ConfidenceService().calculate(model, case, prediction.data_cutoff, FeatureBuilder().build(case, prediction.data_cutoff)["features"])
             result.update({"confidence": confidence.confidence, "components": confidence.components, "missing_features": confidence.missing_features})
         except (FileNotFoundError, TypeError, ValueError):
             pass
@@ -148,7 +438,16 @@ def latest_prediction_explanation(case_id: str, db: Session = Depends(get_db)):
     if get_case(db, case_id) is None: raise HTTPException(status_code=404, detail="Case not found")
     prediction = db.scalar(select(Prediction).options(selectinload(Prediction.factors)).where(Prediction.case_id == case_id).order_by(Prediction.prediction_time.desc(), Prediction.id.desc()).limit(1))
     if prediction is None: raise HTTPException(status_code=404, detail="No prediction found for case")
-    return prediction.factors
+    return [
+        {
+            "feature": factor.feature,
+            "label": feature_label(factor.feature),
+            "value": factor.value,
+            "direction": factor.direction,
+            "relative_contribution": float(factor.relative_contribution),
+        }
+        for factor in prediction.factors
+    ]
 
 @router.get("/cases/{case_id}/predictions/latest/explanation/text", response_model=ExplanationTextOut)
 def latest_prediction_explanation_text(case_id: str, db: Session = Depends(get_db)):
@@ -157,6 +456,24 @@ def latest_prediction_explanation_text(case_id: str, db: Session = Depends(get_d
     if prediction is None: raise HTTPException(status_code=404, detail="No prediction found for case")
     factors = [{"feature": factor.feature, "value": factor.value, "direction": factor.direction, "relative_contribution": float(factor.relative_contribution)} for factor in prediction.factors]
     return {"explanation": explanation_generator().generate(factors)}
+
+
+@router.get("/cases/{case_id}/predictions/latest/change-explanation", response_model=RiskChangeExplanationOut)
+def latest_prediction_change_explanation(case_id: str, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    predictions = db.scalars(
+        select(Prediction)
+        .options(selectinload(Prediction.factors))
+        .where(Prediction.case_id == case_id)
+        .order_by(Prediction.prediction_time.desc(), Prediction.id.desc())
+        .limit(2)
+    ).all()
+    if not predictions:
+        raise HTTPException(status_code=404, detail="No prediction found for case")
+    current = predictions[0]
+    previous = predictions[1] if len(predictions) > 1 else None
+    return {"case_id": case_id, **RiskChangeExplanationService().compare(previous, current)}
 
 @router.get("/cases/{case_id}/adaptive-question", response_model=AdaptiveQuestionOut)
 def adaptive_question(case_id: str, db: Session = Depends(get_db)):
@@ -177,6 +494,142 @@ def strategies(case_id: str, cutoff: date = Query(..., description="Fecha de cor
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     features = FeatureBuilder().build(result, cutoff)["features"]
     return StrategyService(text_signal_extractor()).recommend(result, cutoff, features)
+
+
+@router.post("/cases/{case_id}/interventions", response_model=InterventionOut, status_code=201)
+def create_intervention(case_id: str, payload: InterventionCreateIn, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    duplicate = db.scalar(
+        select(InterventionRecord).where(
+            InterventionRecord.client_intervention_id == payload.client_intervention_id
+        )
+    )
+    if duplicate is not None:
+        if duplicate.case_id != case_id:
+            raise HTTPException(status_code=409, detail="client_intervention_id belongs to another case")
+        return _intervention_out(duplicate)
+    if payload.prediction_id is not None:
+        prediction = db.get(Prediction, payload.prediction_id)
+        if prediction is None or prediction.case_id != case_id:
+            raise HTTPException(status_code=422, detail="prediction_id does not belong to case")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    intervention = InterventionRecord(
+        case_id=case_id,
+        prediction_id=payload.prediction_id,
+        occurred_at=_naive_utc(payload.occurred_at),
+        recorded_at=now,
+        intervention_type=payload.intervention_type.strip(),
+        description=payload.description.strip(),
+        adherence=payload.adherence,
+        client_intervention_id=payload.client_intervention_id.strip(),
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(intervention)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="client_intervention_id already exists") from exc
+    db.refresh(intervention)
+    return _intervention_out(intervention)
+
+
+@router.get("/cases/{case_id}/interventions", response_model=list[InterventionOut])
+def list_interventions(
+    case_id: str,
+    from_date: date | None = Query(None, alias="from"),
+    to_date: date | None = Query(None, alias="to"),
+    db: Session = Depends(get_db),
+):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(status_code=422, detail="from must be before or equal to to")
+    filters = [InterventionRecord.case_id == case_id]
+    if from_date:
+        filters.append(InterventionRecord.occurred_at >= datetime.combine(from_date, time.min))
+    if to_date:
+        filters.append(InterventionRecord.occurred_at < datetime.combine(to_date + timedelta(days=1), time.min))
+    records = db.scalars(
+        select(InterventionRecord)
+        .where(*filters)
+        .order_by(InterventionRecord.occurred_at.desc(), InterventionRecord.id.desc())
+    ).all()
+    return [_intervention_out(item) for item in records]
+
+
+@router.get(
+    "/cases/{case_id}/interventions/effectiveness",
+    response_model=InterventionEffectivenessOut,
+)
+def intervention_effectiveness(case_id: str, db: Session = Depends(get_db)):
+    if get_case(db, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    records = db.scalars(
+        select(InterventionRecord).where(InterventionRecord.case_id == case_id)
+    ).all()
+    completed = [item for item in records if item.outcome is not None]
+    outcomes = {
+        outcome: sum(item.outcome == outcome for item in completed)
+        for outcome in ("REGULATED", "PARTIAL", "NO_CHANGE", "WORSENED", "UNKNOWN")
+    }
+    by_type = {}
+    for item in completed:
+        group = by_type.setdefault(item.intervention_type, {"completed": 0, "regulated": 0, "worsened": 0})
+        group["completed"] += 1
+        group["regulated"] += int(item.outcome == "REGULATED")
+        group["worsened"] += int(item.outcome == "WORSENED")
+    for group in by_type.values():
+        group["regulated_rate"] = round(group["regulated"] / group["completed"], 6) if group["completed"] else None
+    return {
+        "case_id": case_id,
+        "interventions": len(records),
+        "completed_outcomes": len(completed),
+        "outcome_completion_rate": round(len(completed) / len(records), 6) if records else 0.0,
+        "regulated_rate": round(outcomes["REGULATED"] / len(completed), 6) if completed else None,
+        "outcomes": outcomes,
+        "by_intervention_type": by_type,
+        "causal_effect_estimated": False,
+        "reason": "DESCRIPTIVE_ONLY_NO_CONTROL_GROUP",
+    }
+
+
+@router.patch("/cases/{case_id}/interventions/{intervention_id}/outcome", response_model=InterventionOut)
+def update_intervention_outcome(
+    case_id: str,
+    intervention_id: int,
+    payload: InterventionOutcomeIn,
+    db: Session = Depends(get_db),
+):
+    intervention = db.scalar(
+        select(InterventionRecord).where(
+            InterventionRecord.id == intervention_id,
+            InterventionRecord.case_id == case_id,
+        )
+    )
+    if intervention is None:
+        raise HTTPException(status_code=404, detail="Intervention not found")
+    observed_at = _naive_utc(payload.outcome_observed_at)
+    if observed_at < intervention.occurred_at:
+        raise HTTPException(status_code=422, detail="outcome_observed_at must not precede intervention")
+    if intervention.outcome is not None:
+        same = (
+            intervention.outcome == payload.outcome
+            and intervention.outcome_observed_at == observed_at
+            and intervention.outcome_notes == payload.notes
+        )
+        if not same:
+            raise HTTPException(status_code=409, detail="Outcome already recorded and is immutable")
+        return _intervention_out(intervention)
+    intervention.outcome_observed_at = observed_at
+    intervention.outcome = payload.outcome
+    intervention.outcome_notes = payload.notes
+    intervention.updated_at = datetime.now(UTC).replace(tzinfo=None)
+    db.commit()
+    db.refresh(intervention)
+    return _intervention_out(intervention)
 
 @router.post("/backtesting/run")
 def run_backtesting(request: BacktestingRunRequest, db: Session = Depends(get_db)):

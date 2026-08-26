@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
@@ -18,8 +18,13 @@ class Prediction(Base):
     trend: Mapped[str] = mapped_column(String(50), nullable=False)
     alert_type: Mapped[str] = mapped_column(String(100), nullable=False)
     model_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    decision_threshold: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    alert_triggered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    interval_lower: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    interval_upper: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     factors: Mapped[list["PredictionFactor"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
     missing_features: Mapped[list["PredictionMissingFeature"]] = relationship(back_populates="prediction", cascade="all, delete-orphan")
+    interventions: Mapped[list["InterventionRecord"]] = relationship(back_populates="prediction")
 
 class PredictionFactor(Base):
     __tablename__ = "prediction_factors"

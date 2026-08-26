@@ -6,16 +6,30 @@ import unicodedata
 from typing import Protocol
 
 from app.core.config import settings
+from app.services.ai_usage import record_openai_usage
 
 
-ALLOWED_TAGS = ("AUDITORY", "TACTILE", "OLFACTORY", "GUSTATORY", "VESTIBULAR", "PROPRIOCEPTIVE", "NOISE", "CROWD", "ROUTINE_CHANGE", "TRANSITION", "FOOD", "HIGH_ALERT")
+ALLOWED_TAGS = (
+    "AUDITORY", "TACTILE", "VISUAL", "OLFACTORY", "GUSTATORY", "VESTIBULAR", "PROPRIOCEPTIVE",
+    "NOISE", "CROWD", "ROUTINE_CHANGE", "TRANSITION", "FOOD", "SOCIAL_INTERACTION", "FATIGUE",
+    "SLEEP", "FRUSTRATION", "WAITING", "UNEXPECTED_EVENT", "HIGH_ALERT", "ENVIRONMENT_CHANGE", "UNKNOWN",
+)
 TAG_PATTERNS = {
     "AUDITORY": ("auditiv", "musica", "sonido", "sirena"), "TACTILE": ("tactil", "textura", "contacto", "cepillado"),
+    "VISUAL": ("visual", "luz", "brillo", "pantalla", "imagen"),
     "OLFACTORY": ("olor", "olfat", "pescado", "aroma"), "GUSTATORY": ("gusto", "sabor", "alimentacion", "comida"),
     "VESTIBULAR": ("vestibular", "movimiento", "balanceo", "hamaca"), "PROPRIOCEPTIVE": ("propiocept", "presion", "peso", "compresion"),
     "NOISE": ("ruido", "musica", "sonido", "sirena"), "CROWD": ("aglomeracion", "personas", "supermercado", "multitud"),
-    "ROUTINE_CHANGE": ("rutina", "cambio", "imprevisto"), "TRANSITION": ("transicion", "termino", "actividad", "pantalla"),
-    "FOOD": ("alimento", "comida", "plato", "alimentacion", "verdura"), "HIGH_ALERT": ("alto", "sobreexcitado", "desregulacion", "severa", "moderada"),
+    "ROUTINE_CHANGE": ("rutina", "cambio", "sala nueva", "imprevisto"), "TRANSITION": ("transicion", "termino", "actividad", "pantalla"),
+    "FOOD": ("alimento", "comida", "plato", "alimentacion", "verdura"),
+    "SOCIAL_INTERACTION": ("social", "interaccion", "interactuar", "companero", "persona"),
+    "FATIGUE": ("cansado", "cansancio", "fatiga", "agotado", "agotamiento"),
+    "SLEEP": ("sueno", "dormir", "durmio", "desvelo", "noche"),
+    "FRUSTRATION": ("frustracion", "frustrado", "enojo", "molesto"),
+    "WAITING": ("espera", "esperar", "demora", "turno"),
+    "UNEXPECTED_EVENT": ("inesperado", "sorpresa", "imprevisto"),
+    "HIGH_ALERT": ("alto", "sobreexcitado", "desregulacion", "severa", "moderada"),
+    "ENVIRONMENT_CHANGE": ("ambiente", "entorno", "sala", "espacio", "cambio de lugar"),
 }
 
 
@@ -64,6 +78,7 @@ class _OpenAIBase:
     def _call(self, prompt: str) -> str:
         if self.client is None: raise RuntimeError("OpenAI no está configurado")
         response = self.client.responses.create(model=settings.openai_model, input=prompt)
+        record_openai_usage(response, settings.openai_model, "nlp", settings.openai_usage_log)
         output = getattr(response, "output_text", None)
         if not output: raise ValueError("Respuesta OpenAI vacía")
         return output

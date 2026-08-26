@@ -1,0 +1,1189 @@
+openapi: 3.0.3
+info:
+  title: BLUBA Predict API
+  version: 0.1.0
+  description: |
+    Contrato HTTP para consultar casos, registrar desregulaciones, construir
+    features point-in-time, generar predicciones y evaluar el modelo de riesgo.
+
+    No hay autenticación implementada en esta versión. Los identificadores de
+    caso deben tratarse como datos anonimizados. Las fechas de corte son
+    inclusivas. Los datos registrados después del corte no participan en las
+    features ni en las predicciones.
+  contact:
+    name: BLUBA Predict
+servers:
+  - url: http://localhost:8000
+    description: Desarrollo local
+tags:
+  - name: Health
+  - name: Cases
+  - name: Dysregulations
+  - name: Predictions
+  - name: Adaptive data
+  - name: Strategies
+  - name: Interventions
+  - name: Backtesting
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Verificar disponibilidad de la API
+      operationId: getHealth
+      responses:
+        '200':
+          description: API disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /cases:
+    get:
+      tags: [Cases]
+      summary: Listar casos
+      operationId: listCases
+      responses:
+        '200':
+          description: Casos disponibles con sus registros asociados
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Case'
+
+  /cases/{case_id}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Cases]
+      summary: Obtener el detalle completo de un caso
+      operationId: getCase
+      responses:
+        '200':
+          description: Caso encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Case'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cases/{case_id}/timeline:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Cases]
+      summary: Obtener la línea temporal del caso
+      operationId: getCaseTimeline
+      responses:
+        '200':
+          description: Registros ordenados temporalmente
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TimelineItem'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cases/{case_id}/features:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Construir features para una fecha de corte
+      description: |
+        Construye el vector de features sin utilizar información posterior al
+        corte. `cutoff` es inclusivo. Los reportes de detonantes y respuestas
+        adaptativas son visibles solo cuando `recorded_at <= cutoff`.
+      operationId: getCaseFeatures
+      parameters:
+        - $ref: '#/components/parameters/CutoffDate'
+      responses:
+        '200':
+          description: Features point-in-time
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Features'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /cases/{case_id}/dysregulations:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Dysregulations]
+      summary: Registrar una desregulación
+      description: |
+        Crea el evento y, si se envía `suspected_trigger_text`, ejecuta el
+        análisis de detonantes. El análisis usa el extractor local o OpenAI
+        según la configuración. `client_event_id` funciona como clave de
+        idempotencia: repetir la misma solicitud devuelve el evento existente;
+        usarlo para otro caso produce `409`.
+      operationId: createDysregulation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DysregulationCreate'
+            example:
+              occurred_at: '2026-08-25T14:20:00-04:00'
+              type: Desregulación
+              intensity: Alta
+              suspected_trigger_text: Cambiamos de sala y había demasiado ruido.
+              strategy_applied: Se trasladó a un espacio tranquilo
+              strategy_result: Regulación exitosa
+              reported_by_type: FAMILY
+              client_event_id: frontend-event-123
+      responses:
+        '201':
+          description: Evento creado y tags analizados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DysregulationCreateResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: "`client_event_id` pertenece a otro caso o existe un conflicto de integridad"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    get:
+      tags: [Dysregulations]
+      summary: Consultar historial de desregulaciones
+      operationId: listDysregulations
+      parameters:
+        - name: limit
+          in: query
+          description: Cantidad máxima de resultados
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Cantidad de resultados a omitir
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: from
+          in: query
+          description: Fecha inicial inclusiva
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          description: Fecha final inclusiva
+          schema:
+            type: string
+            format: date
+        - name: intensity
+          in: query
+          description: Filtrar por intensidad exacta
+          schema:
+            type: string
+        - name: order
+          in: query
+          description: Orden por fecha y luego por id del evento
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+      responses:
+        '200':
+          description: Historial paginado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DysregulationHistory'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Rango de fechas inválido o parámetros fuera de rango
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/dysregulations/{event_id}:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - name: event_id
+        in: path
+        required: true
+        description: Identificador del evento de desregulación
+        schema:
+          type: string
+        example: EVT-123
+    get:
+      tags: [Dysregulations]
+      summary: Obtener detalle de una desregulación
+      description: Incluye el análisis de detonante, estrategia aplicada y la última predicción anterior al evento.
+      operationId: getDysregulation
+      responses:
+        '200':
+          description: Detalle del evento
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DysregulationDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cases/{case_id}/predict:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Predictions]
+      summary: Generar una predicción de riesgo
+      description: |
+        Genera una predicción de desregulación para el siguiente horizonte de
+        24 horas usando el modelo entrenado. Guarda la predicción y sus factores
+        explicativos. La fecha puede ser diaria o un timestamp. `confidence`
+        representa calidad de evidencia, no probabilidad de acierto. El intervalo
+        aproximado al 95 % combina bootstrap por niño y tamaño muestral efectivo.
+        `alert_triggered` compara el riesgo con el umbral optimizado por costo;
+        `/model/info` indica si ese umbral es estadísticamente fiable.
+      operationId: predictCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictRequest'
+            example:
+              cutoff: '2026-08-25'
+      responses:
+        '200':
+          description: Predicción creada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Prediction'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          description: Modelo o metadata no disponibles, o artefacto incompatible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/predictions/latest:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Obtener la predicción más reciente
+      operationId: getLatestPrediction
+      responses:
+        '200':
+          description: Última predicción del caso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Prediction'
+        '404':
+          description: Caso o predicción inexistente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/predictions/latest/explanation:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Obtener factores explicativos de la predicción más reciente
+      description: Los factores se calculan con coeficiente por valor one-hot; no son una explicación generada por un LLM.
+      operationId: getLatestPredictionExplanation
+      responses:
+        '200':
+          description: Factores ordenados por contribución relativa
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PredictionExplanationItem'
+        '404':
+          description: Caso o predicción inexistente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/predictions/latest/explanation/text:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Obtener explicación textual de la predicción
+      description: OpenAI es opcional; si no está habilitado o falla, se utiliza una plantilla local.
+      operationId: getLatestPredictionExplanationText
+      responses:
+        '200':
+          description: Explicación redactada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExplanationText'
+        '404':
+          description: Caso o predicción inexistente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/predictions/latest/change-explanation:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Explicar el cambio entre las dos últimas predicciones
+      description: |
+        Compara valores de factores, probabilidad y confianza. Si no existe una
+        predicción anterior, `comparison_supported` es `false` y `reason` vale
+        `NO_PREVIOUS_PREDICTION`. Si cambió la versión del modelo, la comparación
+        de factores no se considera compatible y `reason` vale
+        `MODEL_VERSION_CHANGED`.
+      operationId: getLatestPredictionChangeExplanation
+      responses:
+        '200':
+          description: Comparación de riesgo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskChangeExplanation'
+        '404':
+          description: Caso o predicción inexistente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /model/info:
+    get:
+      tags: [Predictions]
+      summary: Obtener metadata del modelo instalado
+      operationId: getModelInfo
+      responses:
+        '200':
+          description: Versión, origen de entrenamiento, features y validación
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelMetadata'
+        '404':
+          description: No existe metadata del modelo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/data-quality:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Predictions]
+      summary: Consultar calidad de datos del caso
+      description: Calcula cobertura de seguimientos diarios y, si existe predicción, sus componentes de confidence.
+      operationId: getCaseDataQuality
+      responses:
+        '200':
+          description: Métricas de completitud
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataQuality'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cases/{case_id}/adaptive-question:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Adaptive data]
+      summary: Recomendar la pregunta adaptativa más informativa
+      description: Devuelve una pregunta solo cuando un feature está faltante o desactualizado y puede cambiar la estimación.
+      operationId: getAdaptiveQuestion
+      responses:
+        '200':
+          description: Pregunta recomendada o indicación de que no hace falta información
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdaptiveQuestion'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: Modelo no disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/adaptive-responses:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Adaptive data]
+      summary: Registrar la respuesta a una pregunta adaptativa
+      description: |
+        Normaliza y persiste la respuesta, actualiza el seguimiento diario y
+        devuelve predicciones antes y después. No sobrescribe silenciosamente
+        un valor diario existente. `client_response_id` es idempotente.
+      operationId: createAdaptiveResponse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdaptiveResponseCreate'
+            example:
+              question_id: PAC-001:sleep_quality
+              feature_name: sleep_quality
+              raw_answer: RESTFUL
+              observed_at: '2026-08-25T09:00:00-04:00'
+              source: ADAPTIVE_QUESTION
+              client_response_id: response-123
+      responses:
+        '201':
+          description: Respuesta guardada y predicciones calculadas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdaptivePrediction'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Respuesta duplicada o valor existente no sobrescribible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Feature, question_id o valor no soportado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /cases/{case_id}/strategies:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Strategies]
+      summary: Recomendar estrategias basadas en eventos similares
+      description: Usa eventos anteriores al cutoff y reutiliza estrategias históricas; no inventa recomendaciones.
+      operationId: getStrategies
+      parameters:
+        - $ref: '#/components/parameters/CutoffDate'
+      responses:
+        '200':
+          description: Estrategias históricas ordenadas por similitud
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Strategies'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /cases/{case_id}/interventions:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    post:
+      tags: [Interventions]
+      summary: Registrar una intervención aplicada
+      description: Vincula opcionalmente la intervención con la predicción que motivó la acción. `client_intervention_id` aporta idempotencia.
+      operationId: createIntervention
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InterventionCreate'}
+            example:
+              occurred_at: '2026-08-25T14:00:00-04:00'
+              intervention_type: SENSORY_BREAK
+              description: Pausa en espacio tranquilo
+              adherence: APPLIED
+              prediction_id: 123
+              client_intervention_id: intervention-123
+      responses:
+        '201':
+          description: Intervención creada o recuperada idempotentemente
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Intervention'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Identificador idempotente en conflicto
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+    get:
+      tags: [Interventions]
+      summary: Consultar intervenciones del caso
+      operationId: listInterventions
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date}
+          description: Fecha inicial inclusiva
+        - name: to
+          in: query
+          schema: {type: string, format: date}
+          description: Fecha final inclusiva
+      responses:
+        '200':
+          description: Historial de intervenciones
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Intervention'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
+  /cases/{case_id}/interventions/effectiveness:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Interventions]
+      summary: Resumir resultados observados de intervenciones
+      description: Métrica descriptiva. No estima causalidad porque no existe grupo de control.
+      operationId: getInterventionEffectiveness
+      responses:
+        '200':
+          description: Tasas descriptivas de completitud y resultados
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InterventionEffectiveness'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /cases/{case_id}/interventions/{intervention_id}/outcome:
+    parameters:
+      - $ref: '#/components/parameters/CaseId'
+      - name: intervention_id
+        in: path
+        required: true
+        schema: {type: integer}
+    patch:
+      tags: [Interventions]
+      summary: Registrar resultado posterior de una intervención
+      description: El resultado es inmutable después de su primer registro; repetir el mismo body es idempotente.
+      operationId: updateInterventionOutcome
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InterventionOutcome'}
+      responses:
+        '200':
+          description: Resultado registrado
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Intervention'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Ya existe un resultado diferente
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
+  /backtesting/run:
+    post:
+      tags: [Backtesting]
+      summary: Ejecutar backtesting walk-forward
+      description: |
+        Entrena cada corte usando exclusivamente ejemplos anteriores al corte
+        evaluado. `source` solo acepta `REAL` o `SYNTHETIC`; no se permite
+        mezclar fuentes.
+      operationId: runBacktesting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BacktestingRequest'
+            example:
+              source: REAL
+              seed: 42
+      responses:
+        '200':
+          description: Resultado exploratorio del backtesting
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BacktestingReport'
+        '422':
+          description: Fuente inválida o no existen ejemplos elegibles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /backtesting/latest:
+    get:
+      tags: [Backtesting]
+      summary: Obtener el último resultado de backtesting
+      operationId: getLatestBacktesting
+      responses:
+        '200':
+          description: Último reporte persistido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BacktestingReport'
+        '404':
+          description: Todavía no existe un reporte
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  parameters:
+    CaseId:
+      name: case_id
+      in: path
+      required: true
+      description: Identificador anonimizado del caso
+      schema:
+        type: string
+        minLength: 1
+      example: PAC-001
+    CutoffDate:
+      name: cutoff
+      in: query
+      required: true
+      description: Fecha de corte inclusiva en formato YYYY-MM-DD
+      schema:
+        type: string
+        format: date
+      example: '2026-08-25'
+  responses:
+    NotFound:
+      description: Recurso inexistente
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: Case not found
+    ValidationError:
+      description: Error de validación de parámetros o body
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: Invalid request
+  schemas:
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object
+          description: Mensaje o detalle estructurado de FastAPI
+
+    Goal:
+      type: object
+      required: [id_objetivo, id_caso, profesion_responsable, area_intervencion, descripcion_objetivo, estado_objetivo]
+      properties:
+        id_objetivo: {type: string}
+        id_caso: {type: string}
+        profesion_responsable: {type: string}
+        area_intervencion: {type: string}
+        descripcion_objetivo: {type: string}
+        estado_objetivo: {type: string}
+    ProfessionalSession:
+      type: object
+      required: [id_sesion, id_caso, fecha_sesion, profesion, estado_asistencia, nivel_alerta_inicial, actividades_realizadas, nivel_alerta_final, observaciones_profesional]
+      properties:
+        id_sesion: {type: string}
+        id_caso: {type: string}
+        fecha_sesion: {type: string, format: date}
+        profesion: {type: string}
+        estado_asistencia: {type: string}
+        nivel_alerta_inicial: {type: string}
+        actividades_realizadas: {type: string}
+        nivel_alerta_final: {type: string}
+        observaciones_profesional: {type: string}
+    DailyFollowup:
+      type: object
+      required: [id_registro_diario, id_caso, fecha]
+      properties:
+        id_registro_diario: {type: string}
+        id_caso: {type: string}
+        fecha: {type: string, format: date}
+        calidad_sueno: {type: string, nullable: true}
+        modo_despertar: {type: string, nullable: true}
+        adherencia_medicacion: {type: string, nullable: true}
+        estado_gastrointestinal: {type: string, nullable: true}
+        nivel_regulacion_general_dia: {type: string, nullable: true}
+    Event:
+      type: object
+      required: [id_evento, id_caso, fecha_hora, tipo_evento, intensidad, estrategia_calma_aplicada, resultado_estrategia]
+      properties:
+        id_evento: {type: string}
+        id_caso: {type: string}
+        fecha_hora: {type: string, format: date-time}
+        tipo_evento: {type: string}
+        intensidad: {type: string}
+        detonante_gatillante: {type: string, nullable: true}
+        estrategia_calma_aplicada: {type: string}
+        resultado_estrategia: {type: string}
+    Case:
+      type: object
+      required: [id_caso, rango_edad, diagnostico_principal, perfil_sensorial_predominante, data_origin, goals, sessions, daily_followups, dysregulation_events]
+      properties:
+        id_caso: {type: string, example: PAC-001}
+        rango_edad: {type: string, example: 6-8 años}
+        diagnostico_principal: {type: string}
+        perfil_sensorial_predominante: {type: string}
+        data_origin: {type: string, enum: [REAL, SYNTHETIC]}
+        goals: {type: array, items: {$ref: '#/components/schemas/Goal'}}
+        sessions: {type: array, items: {$ref: '#/components/schemas/ProfessionalSession'}}
+        daily_followups: {type: array, items: {$ref: '#/components/schemas/DailyFollowup'}}
+        dysregulation_events: {type: array, items: {$ref: '#/components/schemas/Event'}}
+    TimelineItem:
+      type: object
+      required: [timestamp, type, id, data]
+      properties:
+        timestamp: {type: string, format: date-time}
+        type: {type: string}
+        id: {type: string}
+        data: {type: object, additionalProperties: true}
+    Features:
+      type: object
+      required: [case_id, cutoff, features]
+      properties:
+        case_id: {type: string}
+        cutoff: {type: string, format: date}
+        features:
+          type: object
+          additionalProperties: true
+          description: Vector explícito de features y flags *_is_missing.
+          example:
+            sleep_quality_latest: Reparador
+            dysregulations_last_3_days: 1
+            historical_trigger_noise_count: 2
+            historical_trigger_transition_count: 0
+            historical_trigger_auditory_count: 2
+            sensory_trigger_history_match: true
+
+    TriggerTag:
+      type: object
+      required: [tag]
+      properties:
+        tag:
+          type: string
+          description: Tag cerrado del catálogo de detonantes
+          enum: [AUDITORY, TACTILE, VISUAL, OLFACTORY, GUSTATORY, VESTIBULAR, PROPRIOCEPTIVE, NOISE, CROWD, ROUTINE_CHANGE, TRANSITION, FOOD, SOCIAL_INTERACTION, FATIGUE, SLEEP, FRUSTRATION, WAITING, UNEXPECTED_EVENT, HIGH_ALERT, ENVIRONMENT_CHANGE, UNKNOWN]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+    TriggerReport:
+      type: object
+      required: [raw_text, analysis_status, tags]
+      properties:
+        raw_text: {type: string, nullable: true}
+        analysis_status: {type: string, enum: [ANALYZED, FALLBACK, LEGACY, NOT_REPORTED]}
+        reported_by_type: {type: string, nullable: true}
+        observed_at: {type: string, format: date-time, nullable: true}
+        recorded_at: {type: string, format: date-time, nullable: true}
+        analysis_model: {type: string, nullable: true}
+        analysis_version: {type: string, nullable: true}
+        tags: {type: array, items: {$ref: '#/components/schemas/TriggerTag'}}
+    DysregulationCreate:
+      type: object
+      required: [occurred_at, type, intensity, strategy_applied, strategy_result, reported_by_type, client_event_id]
+      properties:
+        occurred_at: {type: string, format: date-time}
+        type: {type: string, minLength: 1}
+        intensity: {type: string, minLength: 1}
+        suspected_trigger_text: {type: string, nullable: true}
+        strategy_applied: {type: string, minLength: 1}
+        strategy_result: {type: string, minLength: 1}
+        reported_by_type: {type: string, enum: [FAMILY, PROFESSIONAL, EDUCATIONAL, OTHER]}
+        client_event_id: {type: string, minLength: 1}
+    DysregulationEvent:
+      type: object
+      required: [id, case_id, occurred_at, type, intensity]
+      properties:
+        id: {type: string}
+        case_id: {type: string}
+        occurred_at: {type: string, format: date-time}
+        type: {type: string}
+        intensity: {type: string}
+        client_event_id: {type: string, nullable: true}
+    DysregulationCreateResponse:
+      type: object
+      required: [event]
+      properties:
+        event: {$ref: '#/components/schemas/DysregulationEvent'}
+        trigger_report: {$ref: '#/components/schemas/TriggerReport', nullable: true}
+    TriggerSummary:
+      type: object
+      required: [raw_text, tags]
+      properties:
+        raw_text: {type: string, nullable: true}
+        tags: {type: array, items: {type: string}}
+    Strategy:
+      type: object
+      required: [description, result]
+      properties:
+        description: {type: string}
+        result: {type: string}
+    DysregulationHistoryItem:
+      type: object
+      required: [event_id, occurred_at, type, intensity, suspected_trigger, strategy]
+      properties:
+        event_id: {type: string}
+        occurred_at: {type: string, format: date-time}
+        type: {type: string}
+        intensity: {type: string}
+        suspected_trigger: {$ref: '#/components/schemas/TriggerSummary'}
+        strategy: {$ref: '#/components/schemas/Strategy'}
+    DysregulationHistory:
+      type: object
+      required: [case_id, total, items]
+      properties:
+        case_id: {type: string}
+        total: {type: integer, minimum: 0}
+        items: {type: array, items: {$ref: '#/components/schemas/DysregulationHistoryItem'}}
+    PredictionSnapshot:
+      type: object
+      required: [id, risk_probability, confidence, created_at, model_version]
+      properties:
+        id: {type: integer}
+        risk_probability: {type: number, minimum: 0, maximum: 1}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        created_at: {type: string, format: date-time}
+        model_version: {type: string}
+    DysregulationDetail:
+      type: object
+      required: [event, trigger_analysis, strategy, context]
+      properties:
+        event: {$ref: '#/components/schemas/DysregulationEvent'}
+        trigger_analysis: {$ref: '#/components/schemas/TriggerReport'}
+        strategy: {$ref: '#/components/schemas/Strategy'}
+        context:
+          type: object
+          required: [prediction_before_event]
+          properties:
+            prediction_before_event:
+              allOf:
+                - $ref: '#/components/schemas/PredictionSnapshot'
+              nullable: true
+    PredictRequest:
+      type: object
+      required: [cutoff]
+      properties:
+        cutoff:
+          oneOf:
+            - type: string
+              format: date
+            - type: string
+              format: date-time
+          description: Fecha o timestamp de corte inclusivo
+    Prediction:
+      type: object
+      required: [case_id, cutoff, risk_probability, confidence, risk_level, wallet_score, model_version, training_source, components, missing_features]
+      properties:
+        case_id: {type: string}
+        cutoff: {type: string, format: date}
+        risk_probability: {type: number, minimum: 0, maximum: 1}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        probability_interval:
+          type: object
+          nullable: true
+          properties:
+            lower: {type: number, minimum: 0, maximum: 1}
+            upper: {type: number, minimum: 0, maximum: 1}
+            level: {type: number, example: 0.95}
+        risk_level: {type: string, enum: [LOW, MODERATE, HIGH]}
+        wallet_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 100 * (1 - risk_probability)
+          example: 74
+        model_version: {type: string, example: logistic-risk-v4-statistical}
+        decision_threshold: {type: number, nullable: true}
+        alert_triggered: {type: boolean, nullable: true}
+        training_source: {type: string, enum: [REAL, SYNTHETIC, COMBINED]}
+        components:
+          type: object
+          additionalProperties: {type: number}
+          nullable: true
+        missing_features:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    PredictionExplanationItem:
+      type: object
+      required: [feature, value, direction, relative_contribution]
+      properties:
+        feature: {type: string}
+        label: {type: string, nullable: true}
+        value: {type: string, nullable: true}
+        direction: {type: string, enum: [INCREASE, DECREASE]}
+        relative_contribution: {type: number, minimum: 0, maximum: 1}
+    ExplanationText:
+      type: object
+      required: [explanation]
+      properties:
+        explanation: {type: string}
+    RiskChangeItem:
+      type: object
+      required: [feature, label, previous_value, current_value, direction, relative_change_contribution]
+      properties:
+        feature: {type: string}
+        label: {type: string}
+        previous_value: {type: string, nullable: true}
+        current_value: {type: string, nullable: true}
+        direction: {type: string, enum: [INCREASE, DECREASE, STABLE]}
+        relative_change_contribution: {type: number, minimum: 0, maximum: 1}
+    RiskChangeExplanation:
+      type: object
+      required: [case_id, comparison_supported, current_prediction, risk_change, main_changes]
+      properties:
+        case_id: {type: string}
+        comparison_supported: {type: boolean}
+        reason:
+          type: string
+          nullable: true
+          enum: [NO_PREVIOUS_PREDICTION, MODEL_VERSION_CHANGED]
+        previous_prediction: {$ref: '#/components/schemas/PredictionSnapshot', nullable: true}
+        current_prediction: {$ref: '#/components/schemas/PredictionSnapshot'}
+        risk_change:
+          type: object
+          required: [direction, delta_probability_points]
+          properties:
+            direction: {type: string, enum: [INCREASE, DECREASE, STABLE]}
+            delta_probability_points: {type: number}
+        main_changes: {type: array, items: {$ref: '#/components/schemas/RiskChangeItem'}}
+    ModelMetadata:
+      type: object
+      required: [version, training_date, training_source, number_examples, positive_examples, features, seed, clinical_validation]
+      properties:
+        version: {type: string}
+        training_date: {type: string, format: date}
+        training_source: {type: string}
+        number_examples: {type: integer}
+        positive_examples: {type: integer}
+        features: {type: array, items: {type: string}}
+        tag_features: {type: array, items: {type: string}}
+        tag_rows: {type: integer}
+        tag_row_coverage: {type: number}
+        tag_quality: {type: object, additionalProperties: true}
+        validation: {type: object, additionalProperties: true}
+        case_split:
+          type: object
+          description: Separación por niño; `overlap` debe ser cero.
+          additionalProperties: true
+        calibration:
+          type: object
+          description: Métricas held-out y motivo cuando no se aplica calibración.
+          additionalProperties: true
+        bootstrap_estimators: {type: integer, minimum: 0}
+        alert_threshold:
+          type: object
+          description: Umbral, costos FN/FP, fiabilidad y motivo de fallback.
+          additionalProperties: true
+        training_data_audit:
+          type: object
+          description: Suficiencia de casos, positivos, historia y cobertura.
+          additionalProperties: true
+        seed: {type: integer}
+        clinical_validation: {type: boolean}
+    DataQuality:
+      type: object
+      required: [case_id, daily_followups, missing_values, total_values, missingness_rate]
+      properties:
+        case_id: {type: string}
+        daily_followups: {type: integer}
+        missing_values: {type: integer}
+        total_values: {type: integer}
+        missingness_rate: {type: number, minimum: 0, maximum: 1}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        components: {type: object, additionalProperties: {type: number}}
+        missing_features: {type: array, items: {type: object, additionalProperties: true}}
+    AdaptiveQuestion:
+      type: object
+      required: [needs_more_information, feature, importance, question, reason]
+      properties:
+        needs_more_information: {type: boolean}
+        feature: {type: string, nullable: true}
+        importance: {type: number}
+        question: {type: string, nullable: true}
+        reason: {type: string, nullable: true}
+        question_id: {type: string, nullable: true}
+        information_value: {type: number, nullable: true}
+        possible_risk_range:
+          type: object
+          nullable: true
+          additionalProperties: {type: number}
+        prediction_range: {type: number, nullable: true}
+    AdaptiveResponseCreate:
+      type: object
+      required: [question_id, feature_name, raw_answer, observed_at, client_response_id]
+      properties:
+        question_id: {type: string, example: PAC-001:sleep_quality}
+        feature_name: {type: string, enum: [sleep_quality, wake_state, regulation, gastrointestinal, medication_adherence]}
+        raw_answer: {type: string, minLength: 1}
+        observed_at: {type: string, format: date-time}
+        source: {type: string, default: ADAPTIVE_QUESTION}
+        client_response_id: {type: string, minLength: 1}
+    AdaptiveResponse:
+      type: object
+      required: [id, case_id, question_id, feature_name, raw_answer, normalized_value, observed_at, recorded_at, source, client_response_id]
+      properties:
+        id: {type: integer}
+        case_id: {type: string}
+        question_id: {type: string}
+        feature_name: {type: string}
+        raw_answer: {type: string}
+        normalized_value: {type: string}
+        observed_at: {type: string, format: date-time}
+        recorded_at: {type: string, format: date-time}
+        source: {type: string}
+        client_response_id: {type: string}
+    AdaptivePrediction:
+      type: object
+      required: [response, prediction_before, prediction_after]
+      properties:
+        response: {$ref: '#/components/schemas/AdaptiveResponse'}
+        prediction_before: {$ref: '#/components/schemas/Prediction'}
+        prediction_after: {$ref: '#/components/schemas/Prediction'}
+    StrategyRecommendation:
+      type: object
+      required: [strategy, previous_outcome, matched_signals]
+      properties:
+        strategy: {type: string}
+        previous_outcome: {type: string}
+        matched_signals: {type: array, items: {type: string}}
+    Strategies:
+      type: object
+      required: [similar_previous_events, strategies]
+      properties:
+        similar_previous_events: {type: integer}
+        strategies: {type: array, items: {$ref: '#/components/schemas/StrategyRecommendation'}}
+    InterventionCreate:
+      type: object
+      required: [occurred_at, intervention_type, description, adherence, client_intervention_id]
+      properties:
+        occurred_at: {type: string, format: date-time}
+        intervention_type: {type: string, minLength: 1, maxLength: 100}
+        description: {type: string, minLength: 1}
+        adherence: {type: string, enum: [APPLIED, PARTIAL, NOT_APPLIED, UNKNOWN]}
+        prediction_id: {type: integer, nullable: true}
+        client_intervention_id: {type: string, minLength: 1}
+    InterventionOutcome:
+      type: object
+      required: [outcome_observed_at, outcome]
+      properties:
+        outcome_observed_at: {type: string, format: date-time}
+        outcome: {type: string, enum: [REGULATED, PARTIAL, NO_CHANGE, WORSENED, UNKNOWN]}
+        notes: {type: string, nullable: true}
+    Intervention:
+      type: object
+      required: [id, case_id, occurred_at, recorded_at, intervention_type, description, adherence, client_intervention_id]
+      properties:
+        id: {type: integer}
+        case_id: {type: string}
+        prediction_id: {type: integer, nullable: true}
+        occurred_at: {type: string, format: date-time}
+        recorded_at: {type: string, format: date-time}
+        intervention_type: {type: string}
+        description: {type: string}
+        adherence: {type: string}
+        outcome_observed_at: {type: string, format: date-time, nullable: true}
+        outcome: {type: string, nullable: true}
+        outcome_notes: {type: string, nullable: true}
+        client_intervention_id: {type: string}
+    InterventionEffectiveness:
+      type: object
+      required: [case_id, interventions, completed_outcomes, outcome_completion_rate, outcomes, by_intervention_type, causal_effect_estimated, reason]
+      properties:
+        case_id: {type: string}
+        interventions: {type: integer}
+        completed_outcomes: {type: integer}
+        outcome_completion_rate: {type: number}
+        regulated_rate: {type: number, nullable: true}
+        outcomes: {type: object, additionalProperties: {type: integer}}
+        by_intervention_type: {type: object, additionalProperties: true}
+        causal_effect_estimated: {type: boolean, enum: [false]}
+        reason: {type: string, enum: [DESCRIPTIVE_ONLY_NO_CONTROL_GROUP]}
+    BacktestingRequest:
+      type: object
+      properties:
+        source: {type: string, enum: [REAL, SYNTHETIC], default: SYNTHETIC}
+        seed: {type: integer, default: 42}
+    BacktestingMetrics:
+      type: object
+      properties:
+        number_examples: {type: integer}
+        positives: {type: integer}
+        sensitivity: {type: number, nullable: true}
+        specificity: {type: number, nullable: true}
+        false_positive_rate: {type: number, nullable: true}
+        precision: {type: number, nullable: true}
+        roc_auc: {type: number, nullable: true}
+        coverage: {type: number}
+        average_confidence: {type: number, nullable: true}
+    BacktestingReport:
+      type: object
+      required: [source, label, metrics, real_events]
+      properties:
+        source: {type: string, enum: [REAL, SYNTHETIC]}
+        label: {type: string}
+        metrics: {$ref: '#/components/schemas/BacktestingMetrics'}
+        real_events:
+          type: array
+          items:
+            type: object
+            required: [case_id, prediction_date, event_date, risk_probability, confidence, wallet]
+            properties:
+              case_id: {type: string}
+              prediction_date: {type: string, format: date}
+              event_date: {type: string, format: date}
+              risk_probability: {type: number}
+              confidence: {type: number}
+              wallet: {type: integer}
