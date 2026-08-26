@@ -40,6 +40,8 @@ class PredictionOut(BaseModel):
     wallet_score: int
     model_version: str
     training_source: str
+    components: dict[str, float] | None = None
+    missing_features: list[dict] = Field(default_factory=list)
 
 class PredictionExplanationItem(BaseModel):
     feature: str
@@ -56,6 +58,35 @@ class AdaptiveQuestionOut(BaseModel):
     importance: float
     question: str | None
     reason: str | None
+    question_id: str | None = None
+    information_value: float | None = None
+    possible_risk_range: dict[str, float] | None = None
+    prediction_range: float | None = None
+
+class AdaptiveResponseIn(BaseModel):
+    question_id: str
+    feature_name: str
+    raw_answer: str = Field(min_length=1)
+    observed_at: datetime
+    source: str = "ADAPTIVE_QUESTION"
+    client_response_id: str = Field(min_length=1)
+
+class AdaptiveResponseOut(BaseModel):
+    id: int
+    case_id: str
+    question_id: str
+    feature_name: str
+    raw_answer: str
+    normalized_value: str
+    observed_at: datetime
+    recorded_at: datetime
+    source: str
+    client_response_id: str
+
+class AdaptivePredictionOut(BaseModel):
+    response: AdaptiveResponseOut
+    prediction_before: PredictionOut
+    prediction_after: PredictionOut
 
 class StrategyRecommendation(BaseModel):
     strategy: str

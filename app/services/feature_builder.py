@@ -30,7 +30,9 @@ class FeatureBuilder:
         return self.REGULATION_SCORE.get(value.casefold()) if value else None
 
     def build(self, case: Case, cutoff: date) -> dict:
-        daily = self.timeline.latest_daily(case, cutoff)
+        visible_responses = {x.id for x in getattr(case, "adaptive_responses", []) if x.recorded_at.date() <= cutoff}
+        daily_candidates = [x for x in case.daily_followups if x.fecha <= cutoff and (not x.adaptive_response_id or x.adaptive_response_id in visible_responses)]
+        daily = max(daily_candidates, key=lambda x: (x.fecha, x.id_registro_diario), default=None)
         session = self.timeline.latest_session(case, cutoff)
         dysregulations = self.timeline.dysregulations_until(case, cutoff)
         features: dict = {}
@@ -58,7 +60,7 @@ class FeatureBuilder:
         recent_events = [x for x in dysregulations if cutoff - timedelta(days=2) <= x.fecha_hora.date() <= cutoff]
         self._set(features, "dysregulations_last_3_days", len(recent_events) if dysregulations else None)
 
-        recent_daily = self.timeline.daily_window(case, cutoff, 3)
+        recent_daily = [x for x in self.timeline.daily_window(case, cutoff, 3) if not x.adaptive_response_id or x.adaptive_response_id in visible_responses]
         scores = [self._regulation_score(x.nivel_regulacion_general_dia) for x in recent_daily]
         scores = [x for x in scores if x is not None]
         if len(scores) < 2:

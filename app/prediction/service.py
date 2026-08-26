@@ -26,5 +26,8 @@ def predict_case(db: Session, case: Case, cutoff: date, artifacts_dir: Path = Pa
     db.add(prediction)
     db.flush()
     PredictionExplanationService().persist(db, prediction, PredictionExplanationService().explain(model, features))
-    prediction.missing_features.extend(PredictionMissingFeature(**item) for item in confidence_result.missing_features)
-    return {"case_id": case.id_caso, "cutoff": cutoff, "risk_probability": round(probability, 4), "confidence": confidence_result.confidence, "risk_level": risk_level, "wallet_score": wallet_score, "model_version": metadata["version"], "training_source": metadata["training_source"]}
+    prediction.missing_features.extend(
+        PredictionMissingFeature(**{key: value for key, value in item.items() if key != "coverage_penalty"})
+        for item in confidence_result.missing_features
+    )
+    return {"prediction_id": prediction.id, "case_id": case.id_caso, "cutoff": cutoff, "risk_probability": round(probability, 4), "confidence": confidence_result.confidence, "components": confidence_result.components, "missing_features": confidence_result.missing_features, "risk_level": risk_level, "wallet_score": wallet_score, "model_version": metadata["version"], "training_source": metadata["training_source"]}
