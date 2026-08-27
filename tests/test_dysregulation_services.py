@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from app.prediction.risk_change import RiskChangeExplanationService
 from app.services.feature_builder import FeatureBuilder
 from app.services.trigger_analysis import KeywordTriggerAnalyzer, OpenAITriggerAnalyzer
+from app.services.dysregulation_severity import is_high_alert, severity_level_from_intensity
 
 
 def _prediction(prediction_id: int, probability: float, model_version: str = "v1"):
@@ -27,6 +28,24 @@ def test_keyword_trigger_analyzer_returns_closed_and_interpretable_tags():
     assert {item.tag for item in result.tags} >= {"ENVIRONMENT_CHANGE", "NOISE", "AUDITORY", "FATIGUE"}
     assert all(0 <= item.confidence <= 1 for item in result.tags)
     assert result.status == "ANALYZED"
+
+
+def test_ui_and_legacy_intensity_values_share_a_normalized_severity_level():
+    assert severity_level_from_intensity("Nivel 1 (Activación leve)") == 1
+    assert severity_level_from_intensity("Nivel 2 (Desregulación moderada)") == 2
+    assert severity_level_from_intensity("Nivel 3 (Desregulación alta)") == 3
+    assert severity_level_from_intensity("Nivel 4 (Crisis / riesgo de seguridad)") == 4
+    assert severity_level_from_intensity("Leve (1-3)") == 1
+    assert severity_level_from_intensity("Moderada (4-7)") == 2
+    assert severity_level_from_intensity("Severa (8-10)") == 3
+    assert severity_level_from_intensity("texto no clasificado") is None
+    assert is_high_alert("Nivel 3 (Desregulación alta)") is True
+    assert is_high_alert("Nivel 4 (Crisis / riesgo de seguridad)") is True
+    assert is_high_alert("Nivel 2 (Desregulación moderada)") is False
+    assert "HIGH_ALERT" not in {
+        item.tag
+        for item in KeywordTriggerAnalyzer().analyze("Nivel 2 (Desregulación moderada)").tags
+    }
 
 
 def test_openai_trigger_analyzer_falls_back_on_unknown_tag():

@@ -4,6 +4,7 @@ import math
 import random
 
 from app.models import Case, DailyFollowup, DysregulationEvent, ProfessionalSession, DataOrigin
+from app.services.dysregulation_severity import SEVERITY_LABELS
 
 
 PROFILES = [
@@ -98,8 +99,9 @@ class SyntheticDataGenerator:
             event_probability = min(0.65, latent * 0.34)
             if self.random.random() < event_probability and self.random.random() <= coverage:
                 prior_events += 1
-                intensity = "Severa (8-10)" if latent > 0.72 else ("Moderada (4-7)" if latent > 0.42 else "Leve (1-3)")
-                events.append(DysregulationEvent(id_evento=f"{case_id}-EVT-{len(events) + 1:03d}", id_caso=case_id, fecha_hora=datetime.combine(current, time(hour=self.random.randrange(8, 20), minute=self.random.choice((0, 15, 30, 45)))), tipo_evento=event_type, intensidad=intensity, detonante_gatillante=trigger, estrategia_calma_aplicada=strategy, resultado_estrategia="Regulación Parcial" if intensity == "Severa (8-10)" else result))
+                severity_level = 4 if latent > 0.88 else (3 if latent > 0.72 else (2 if latent > 0.42 else 1))
+                intensity = SEVERITY_LABELS[severity_level]
+                events.append(DysregulationEvent(id_evento=f"{case_id}-EVT-{len(events) + 1:03d}", id_caso=case_id, fecha_hora=datetime.combine(current, time(hour=self.random.randrange(8, 20), minute=self.random.choice((0, 15, 30, 45)))), tipo_evento=event_type, intensidad=intensity, severity_level=severity_level, detonante_gatillante=trigger, estrategia_calma_aplicada=strategy, resultado_estrategia="Regulación Parcial" if severity_level >= 3 else result))
         return GeneratedCase(case, daily, sessions, events, trajectory, coverage_profile)
 
     def generate(self, cases: int, days: int) -> list[GeneratedCase]:

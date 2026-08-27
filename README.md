@@ -137,6 +137,14 @@ El historial dedicado acepta `limit`, `offset`, `from`, `to`, `intensity` y `ord
 GET /cases/PAC-001/dysregulations?limit=20&order=desc
 ```
 
+La escala actual del frontend (`Nivel 1` a `Nivel 4`) se normaliza en `severity_level`. El frontend puede continuar enviando solamente el texto en `intensity`. El filtro textual reconoce también los valores históricos Leve/Moderada/Severa, por lo que una consulta por Nivel 3 incluye episodios antiguos equivalentes. También se puede consultar directamente:
+
+```text
+GET /cases/PAC-001/dysregulations?severity_level=3
+```
+
+Nivel 3 y Nivel 4 generan la señal `HIGH_ALERT`. El valor fijo `Acompañamiento sin apoyo específico` del formulario breve se conserva en el evento para trazabilidad, pero no se reutiliza como cuidado sugerido.
+
 La comparación entre la predicción actual y la anterior está disponible en:
 
 ```text

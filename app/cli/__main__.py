@@ -13,6 +13,7 @@ from app.services.trigger_analysis import trigger_analyzer
 from app.services.tag_quality import summarize_tag_quality
 from app.services.ai_usage import summarize_openai_usage
 from app.services.training_data_audit import audit_training_data
+from app.services.dysregulation_severity import severity_level_from_intensity
 
 FILES = {
     "cases": ("1_casos_anonimizados.csv", ["id_caso", "rango_edad", "diagnostico_principal", "perfil_sensorial_predominante"]),
@@ -50,7 +51,11 @@ def import_data(directory: Path):
         for row in frames["cases"].itertuples(index=False):
             db.merge(Case(id_caso=row.id_caso, rango_edad=row.rango_edad, diagnostico_principal=row.diagnostico_principal, perfil_sensorial_predominante=row.perfil_sensorial_predominante, data_origin=DataOrigin.REAL))
         for key, model, id_col in [("goals", Goal, "id_objetivo"), ("sessions", ProfessionalSession, "id_sesion"), ("daily", DailyFollowup, "id_registro_diario"), ("events", DysregulationEvent, "id_evento")]:
-            for row in frames[key].itertuples(index=False): db.merge(model(**row._asdict()))
+            for row in frames[key].itertuples(index=False):
+                values = row._asdict()
+                if key == "events":
+                    values["severity_level"] = severity_level_from_intensity(values["intensidad"])
+                db.merge(model(**values))
             counts[key] = len(frames[key])
         counts["cases"] = len(frames["cases"])
     return counts

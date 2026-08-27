@@ -1,5 +1,5 @@
 from fastapi import FastAPI
 from app.api.routes import router
 
-app = FastAPI(title="BLUBA Predict API", version="0.1.0")
+app = FastAPI(title="BLUBA Predict API", version="0.2.0")
 app.include_router(router)

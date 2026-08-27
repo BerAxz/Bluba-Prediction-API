@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import Date, DateTime, ForeignKey, String, Text
+from sqlalchemy import Date, DateTime, ForeignKey, SmallInteger, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
@@ -47,6 +47,7 @@ class DysregulationEvent(Base):
     fecha_hora: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     tipo_evento: Mapped[str] = mapped_column(String(150), nullable=False)
     intensidad: Mapped[str] = mapped_column(String(100), nullable=False)
+    severity_level: Mapped[int | None] = mapped_column(SmallInteger, nullable=True, index=True)
     detonante_gatillante: Mapped[str] = mapped_column(Text, nullable=False)
     estrategia_calma_aplicada: Mapped[str] = mapped_column(Text, nullable=False)
     resultado_estrategia: Mapped[str] = mapped_column(String(150), nullable=False)

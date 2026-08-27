@@ -24,6 +24,8 @@ def test_import_counts_and_idempotency():
     with SessionLocal() as db: after = counts(db)
     assert first == {"cases": 4, "goals": 10, "sessions": 37, "daily": 102, "events": 7}
     assert before == after
+    with SessionLocal() as db:
+        assert set(db.scalars(select(DysregulationEvent.severity_level)).all()) == {1, 2, 3}
 
 def test_foreign_keys():
     with SessionLocal() as db:

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: BLUBA Predict API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Contrato HTTP para consultar casos, registrar desregulaciones, construir
     features point-in-time, generar predicciones y evaluar el modelo de riesgo.
@@ -140,11 +140,11 @@ paths:
               $ref: '#/components/schemas/DysregulationCreate'
             example:
               occurred_at: '2026-08-25T14:20:00-04:00'
-              type: Desregulación
-              intensity: Alta
+              type: Desregulación Emocional
+              intensity: Nivel 3 (Desregulación alta)
               suspected_trigger_text: Cambiamos de sala y había demasiado ruido.
-              strategy_applied: Se trasladó a un espacio tranquilo
-              strategy_result: Regulación exitosa
+              strategy_applied: Acompañamiento sin apoyo específico
+              strategy_result: Regulación Parcial
               reported_by_type: FAMILY
               client_event_id: frontend-event-123
       responses:
@@ -198,9 +198,19 @@ paths:
             format: date
         - name: intensity
           in: query
-          description: Filtrar por intensidad exacta
+          description: |
+            Acepta el texto enviado por la UI. Si corresponde a Nivel 0-4 o a
+            una etiqueta histórica Leve/Moderada/Severa, filtra por el nivel
+            normalizado e incluye ambos vocabularios.
           schema:
             type: string
+        - name: severity_level
+          in: query
+          description: Filtrar directamente por el nivel normalizado.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 4
         - name: order
           in: query
           description: Orden por fecha y luego por id del evento
@@ -762,6 +772,7 @@ components:
         fecha_hora: {type: string, format: date-time}
         tipo_evento: {type: string}
         intensidad: {type: string}
+        severity_level: {type: integer, minimum: 0, maximum: 4, nullable: true}
         detonante_gatillante: {type: string, nullable: true}
         estrategia_calma_aplicada: {type: string}
         resultado_estrategia: {type: string}
@@ -835,7 +846,13 @@ components:
       properties:
         occurred_at: {type: string, format: date-time}
         type: {type: string, minLength: 1}
-        intensity: {type: string, minLength: 1}
+        intensity:
+          type: string
+          minLength: 1
+          description: |
+            La UI actual envía Nivel 1 (Activación leve), Nivel 2
+            (Desregulación moderada), Nivel 3 (Desregulación alta) o Nivel 4
+            (Crisis / riesgo de seguridad). Se conservan etiquetas históricas.
         suspected_trigger_text: {type: string, nullable: true}
         strategy_applied: {type: string, minLength: 1}
         strategy_result: {type: string, minLength: 1}
@@ -850,6 +867,7 @@ components:
         occurred_at: {type: string, format: date-time}
         type: {type: string}
         intensity: {type: string}
+        severity_level: {type: integer, minimum: 0, maximum: 4, nullable: true}
         client_event_id: {type: string, nullable: true}
     DysregulationCreateResponse:
       type: object
@@ -877,6 +895,7 @@ components:
         occurred_at: {type: string, format: date-time}
         type: {type: string}
         intensity: {type: string}
+        severity_level: {type: integer, minimum: 0, maximum: 4, nullable: true}
         suspected_trigger: {$ref: '#/components/schemas/TriggerSummary'}
         strategy: {$ref: '#/components/schemas/Strategy'}
     DysregulationHistory:

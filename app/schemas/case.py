@@ -13,7 +13,7 @@ class DailyOut(BaseModel):
     id_registro_diario: str; id_caso: str; fecha: date; calidad_sueno: str | None; modo_despertar: str | None; adherencia_medicacion: str | None; estado_gastrointestinal: str | None; nivel_regulacion_general_dia: str | None
 class EventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id_evento: str; id_caso: str; fecha_hora: datetime; tipo_evento: str; intensidad: str; detonante_gatillante: str | None; estrategia_calma_aplicada: str; resultado_estrategia: str
+    id_evento: str; id_caso: str; fecha_hora: datetime; tipo_evento: str; intensidad: str; severity_level: int | None = Field(None, ge=0, le=4); detonante_gatillante: str | None; estrategia_calma_aplicada: str; resultado_estrategia: str
 class CaseOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id_caso: str; rango_edad: str; diagnostico_principal: str; perfil_sensorial_predominante: str; data_origin: str
@@ -194,6 +194,7 @@ class DysregulationEventApiOut(BaseModel):
     occurred_at: datetime
     type: str
     intensity: str
+    severity_level: int | None = Field(None, ge=0, le=4)
     client_event_id: str | None = None
 
 
@@ -223,6 +224,7 @@ class DysregulationHistoryItemOut(BaseModel):
     occurred_at: datetime
     type: str
     intensity: str
+    severity_level: int | None = Field(None, ge=0, le=4)
     suspected_trigger: TriggerSummaryOut
     strategy: DysregulationStrategyOut
 

@@ -7,6 +7,7 @@ import unicodedata
 
 from app.models import Case, DysregulationEvent
 from app.nlp.services import KeywordTextSignalExtractor, TextSignalExtractor
+from app.services.dysregulation_severity import is_high_alert
 
 
 class StrategyService:
@@ -22,9 +23,10 @@ class StrategyService:
         "ROUTINE_CHANGE": ("rutina", "cambio", "imprevisto"),
         "TRANSITION": ("transicion", "termino", "actividad", "pantalla"),
         "FOOD": ("alimento", "comida", "plato", "alimentacion", "verdura"),
-        "HIGH_ALERT": ("alto", "sobreexcitado", "desregulacion", "severa", "moderada"),
+        "HIGH_ALERT": ("alto", "sobreexcitado", "severa", "desregulacion alta", "nivel 3", "nivel 4", "crisis", "riesgo de seguridad"),
     }
     OUTCOME_SCORE = {"regulacion exitosa": 1.0, "regulacion parcial": 0.66, "sin efecto": 0.33}
+    NON_ACTIONABLE_STRATEGIES = {"acompanamiento sin apoyo especifico"}
 
     def __init__(self, extractor: TextSignalExtractor | None = None):
         self.extractor = extractor or KeywordTextSignalExtractor()
@@ -40,10 +42,15 @@ class StrategyService:
         report = getattr(event, "trigger_report", None)
         if report is not None:
             if report.recorded_at.date() > cutoff:
-                return set(self.extract_tags(event.tipo_evento, event.intensidad))
-            persisted = {tag.tag for tag in report.tags}
-            return persisted | set(self.extract_tags(event.tipo_evento, event.intensidad))
-        return set(self.extract_tags(event.tipo_evento, event.detonante_gatillante, event.intensidad))
+                tags = set(self.extract_tags(event.tipo_evento, event.intensidad))
+            else:
+                persisted = {tag.tag for tag in report.tags}
+                tags = persisted | set(self.extract_tags(event.tipo_evento, event.intensidad))
+        else:
+            tags = set(self.extract_tags(event.tipo_evento, event.detonante_gatillante, event.intensidad))
+        if is_high_alert(event.intensidad, getattr(event, "severity_level", None)):
+            tags.add("HIGH_ALERT")
+        return tags
 
     def _current_tags(self, case: Case, cutoff: date, features: dict) -> set[str]:
         values = [case.perfil_sensorial_predominante]
@@ -70,7 +77,8 @@ class StrategyService:
             age = max((cutoff - event.fecha_hora.date()).days, 0)
             recency = math.exp(-age / 30)
             score = 0.6 * similarity + 0.3 * outcome + 0.1 * recency
-            if event.estrategia_calma_aplicada and matched:
+            actionable = self._text(event.estrategia_calma_aplicada) not in self.NON_ACTIONABLE_STRATEGIES
+            if event.estrategia_calma_aplicada and actionable and matched:
                 ranked.append((score, event, matched))
         # Keep the best historical evidence per strategy; never synthesize a strategy.
         best_by_strategy = {}

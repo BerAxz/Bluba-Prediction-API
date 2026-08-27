@@ -28,7 +28,7 @@ TAG_PATTERNS = {
     "FRUSTRATION": ("frustracion", "frustrado", "enojo", "molesto"),
     "WAITING": ("espera", "esperar", "demora", "turno"),
     "UNEXPECTED_EVENT": ("inesperado", "sorpresa", "imprevisto"),
-    "HIGH_ALERT": ("alto", "sobreexcitado", "desregulacion", "severa", "moderada"),
+    "HIGH_ALERT": ("alto", "sobreexcitado", "severa", "desregulacion alta", "nivel 3", "nivel 4", "crisis", "riesgo de seguridad"),
     "ENVIRONMENT_CHANGE": ("ambiente", "entorno", "sala", "espacio", "cambio de lugar"),
 }
 

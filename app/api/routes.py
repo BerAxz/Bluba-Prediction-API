@@ -57,6 +57,7 @@ from app.nlp.services import explanation_generator, text_signal_extractor
 from app.prediction.backtesting import BacktestingService
 from app.prediction.risk_change import RiskChangeExplanationService, feature_label
 from app.services.trigger_analysis import KeywordTriggerAnalyzer, trigger_analyzer
+from app.services.dysregulation_severity import severity_level_from_intensity
 
 router = APIRouter()
 
@@ -116,6 +117,7 @@ def _event_out(event: DysregulationEvent) -> dict:
         "occurred_at": event.fecha_hora,
         "type": event.tipo_evento,
         "intensity": event.intensidad,
+        "severity_level": event.severity_level,
         "client_event_id": event.client_event_id,
     }
 
@@ -171,12 +173,14 @@ def create_dysregulation(case_id: str, payload: DysregulationCreateIn, db: Sessi
 
     occurred_at = _naive_utc(payload.occurred_at)
     raw_text = payload.suspected_trigger_text.strip() if payload.suspected_trigger_text else None
+    intensity = payload.intensity.strip()
     event = DysregulationEvent(
         id_evento=f"EVT-{uuid4().hex}",
         id_caso=case_id,
         fecha_hora=occurred_at,
         tipo_evento=payload.type.strip(),
-        intensidad=payload.intensity.strip(),
+        intensidad=intensity,
+        severity_level=severity_level_from_intensity(intensity),
         detonante_gatillante=raw_text or "",
         estrategia_calma_aplicada=payload.strategy_applied.strip(),
         resultado_estrategia=payload.strategy_result.strip(),
@@ -248,6 +252,7 @@ def list_dysregulations(
     from_date: date | None = Query(None, alias="from"),
     to_date: date | None = Query(None, alias="to"),
     intensity: str | None = Query(None),
+    severity_level: int | None = Query(None, ge=0, le=4),
     order: Literal["asc", "desc"] = Query("desc"),
     db: Session = Depends(get_db),
 ):
@@ -261,7 +266,13 @@ def list_dysregulations(
         filters.append(DysregulationEvent.fecha_hora >= datetime.combine(from_date, time.min))
     if to_date:
         filters.append(DysregulationEvent.fecha_hora < datetime.combine(to_date + timedelta(days=1), time.min))
-    if intensity:
+    intensity_level = severity_level_from_intensity(intensity)
+    if severity_level is not None and intensity_level is not None and severity_level != intensity_level:
+        raise HTTPException(status_code=422, detail="intensity and severity_level do not match")
+    requested_level = severity_level if severity_level is not None else intensity_level
+    if requested_level is not None:
+        filters.append(DysregulationEvent.severity_level == requested_level)
+    elif intensity:
         filters.append(DysregulationEvent.intensidad == intensity)
 
     total = db.scalar(select(func.count()).select_from(DysregulationEvent).where(*filters)) or 0
@@ -283,6 +294,7 @@ def list_dysregulations(
             "occurred_at": event.fecha_hora,
             "type": event.tipo_evento,
             "intensity": event.intensidad,
+            "severity_level": event.severity_level,
             "suspected_trigger": {"raw_text": report["raw_text"], "tags": [tag["tag"] for tag in report["tags"]]},
             "strategy": {"description": event.estrategia_calma_aplicada, "result": event.resultado_estrategia},
         })
