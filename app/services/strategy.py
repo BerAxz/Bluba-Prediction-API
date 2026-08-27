@@ -8,6 +8,7 @@ import unicodedata
 from app.models import Case, DysregulationEvent
 from app.nlp.services import KeywordTextSignalExtractor, TextSignalExtractor
 from app.services.dysregulation_severity import is_high_alert
+from app.services.timezone import local_date
 
 
 class StrategyService:
@@ -26,7 +27,7 @@ class StrategyService:
         "HIGH_ALERT": ("alto", "sobreexcitado", "severa", "desregulacion alta", "nivel 3", "nivel 4", "crisis", "riesgo de seguridad"),
     }
     OUTCOME_SCORE = {"regulacion exitosa": 1.0, "regulacion parcial": 0.66, "sin efecto": 0.33}
-    NON_ACTIONABLE_STRATEGIES = {"acompanamiento sin apoyo especifico"}
+    NON_ACTIONABLE_STRATEGIES = {"acompanamiento sin apoyo especifico", "no informado"}
 
     def __init__(self, extractor: TextSignalExtractor | None = None):
         self.extractor = extractor or KeywordTextSignalExtractor()
@@ -41,7 +42,7 @@ class StrategyService:
     def _event_tags(self, event: DysregulationEvent, cutoff: date) -> set[str]:
         report = getattr(event, "trigger_report", None)
         if report is not None:
-            if report.recorded_at.date() > cutoff:
+            if local_date(report.recorded_at) > cutoff:
                 tags = set(self.extract_tags(event.tipo_evento, event.intensidad))
             else:
                 persisted = {tag.tag for tag in report.tags}
@@ -54,7 +55,7 @@ class StrategyService:
 
     def _current_tags(self, case: Case, cutoff: date, features: dict) -> set[str]:
         values = [case.perfil_sensorial_predominante]
-        latest = max((event for event in case.dysregulation_events if event.fecha_hora.date() <= cutoff), key=lambda event: event.fecha_hora, default=None)
+        latest = max((event for event in case.dysregulation_events if local_date(event.fecha_hora) <= cutoff), key=lambda event: event.fecha_hora, default=None)
         if latest:
             values.extend((latest.tipo_evento, latest.intensidad))
         values.extend((features.get("regulation_latest"), features.get("wake_state_latest"), features.get("latest_session_initial_alert")))
@@ -64,9 +65,15 @@ class StrategyService:
         return tags
 
     def recommend(self, case: Case, cutoff: date, features: dict) -> dict:
-        events = sorted((event for event in case.dysregulation_events if event.fecha_hora.date() <= cutoff), key=lambda event: event.fecha_hora)
+        events = sorted((event for event in case.dysregulation_events if local_date(event.fecha_hora) <= cutoff), key=lambda event: event.fecha_hora)
         current = events[-1] if events else None
         current_tags = self._current_tags(case, cutoff, features)
+        applied_strategies = {
+            self._text(value)
+            for intervention in getattr(case, "interventions", [])
+            for value in (intervention.intervention_type, intervention.description)
+            if value
+        }
         previous = [event for event in events if current is None or event.fecha_hora < current.fecha_hora]
         ranked = []
         for event in previous:
@@ -74,10 +81,13 @@ class StrategyService:
             matched = sorted(current_tags & tags)
             similarity = len(matched) / max(len(current_tags), 1)
             outcome = self._outcome(event.resultado_estrategia)
-            age = max((cutoff - event.fecha_hora.date()).days, 0)
+            strategy = self._text(event.estrategia_calma_aplicada)
+            if strategy in applied_strategies:
+                continue
+            age = max((cutoff - local_date(event.fecha_hora)).days, 0)
             recency = math.exp(-age / 30)
             score = 0.6 * similarity + 0.3 * outcome + 0.1 * recency
-            actionable = self._text(event.estrategia_calma_aplicada) not in self.NON_ACTIONABLE_STRATEGIES
+            actionable = strategy not in self.NON_ACTIONABLE_STRATEGIES
             if event.estrategia_calma_aplicada and actionable and matched:
                 ranked.append((score, event, matched))
         # Keep the best historical evidence per strategy; never synthesize a strategy.

@@ -33,13 +33,34 @@ El contrato completo está disponible en [openapi.yaml](openapi.yaml). FastAPI t
 - `POST /cases/{case_id}/dysregulations`
 - `GET /cases/{case_id}/dysregulations`
 - `GET /cases/{case_id}/dysregulations/{event_id}`
+- `POST /cases/{case_id}/predict`
+- `GET /cases/{case_id}/predictions/latest`
+- `GET /cases/{case_id}/predictions/latest/explanation`
+- `GET /cases/{case_id}/predictions/latest/explanation/text`
 - `GET /cases/{case_id}/predictions/latest/change-explanation`
+- `GET /cases/{case_id}/adaptive-question`
+- `POST /cases/{case_id}/adaptive-responses`
+- `GET /cases/{case_id}/strategies`
 - `POST /cases/{case_id}/interventions`
 - `GET /cases/{case_id}/interventions`
 - `PATCH /cases/{case_id}/interventions/{intervention_id}/outcome`
 - `GET /cases/{case_id}/interventions/effectiveness`
+- `GET /model/info`
+- `POST /backtesting/run`
+- `GET /backtesting/latest`
 
 La importación es transaccional, valida columnas, fechas y referencias, y puede ejecutarse varias veces sin duplicar registros.
+
+### Convenciones del contrato 0.3.0
+
+- El API almacena los timestamps como UTC y los devuelve con zona explícita (`Z`). Los parámetros de fecha (`cutoff`, `from`, `to`) representan días de `APPLICATION_TIMEZONE`, cuyo valor por defecto es `America/Santiago`.
+- `POST /cases/{case_id}/dysregulations` es idempotente mediante `client_event_id`. Registrar el evento no ejecuta automáticamente una predicción: el cliente debe llamar después a `POST /cases/{case_id}/predict`.
+- La respuesta de predicción incluye `prediction_id`, que debe enviarse al crear una intervención para conservar la trazabilidad. La intervención se crea por `POST` y su resultado se completa con `PATCH`; repetir exactamente una solicitud no duplica datos.
+- `GET /cases/{case_id}/adaptive-question` devuelve las opciones válidas en `options`. El cliente debe enviar el `code` elegido a `POST /cases/{case_id}/adaptive-responses`; un `client_response_id` repetido de otro caso produce `409`.
+- `GET /cases/{case_id}/strategies` puede devolver `strategies: []`: es una respuesta válida sin recomendaciones y no debe reemplazarse por datos demo. Las estrategias que ya existen como intervenciones se excluyen mientras permanezcan registradas.
+- `GET /cases/{case_id}/predictions/latest/change-explanation` compara la predicción actual con la anterior que tenga un `data_cutoff` estrictamente menor. Las predicciones `before` y `after` del flujo adaptativo no se tratan como días distintos.
+
+La especificación [openapi.yaml](openapi.yaml) y el documento generado por FastAPI (`/openapi.json`) deben mantenerse en la versión `0.3.0`; `/health` publica la versión efectiva, el estado de la base de datos, el modelo y la zona horaria.
 
 OpenAI es opcional. Con `OPENAI_ENABLED=false` se usan los extractores y templates locales. Al activarlo, se requiere `OPENAI_API_KEY` y `OPENAI_MODEL`; cualquier timeout, rate limit, error o JSON inválido vuelve automáticamente al fallback. No se envían IDs ni nombres de casos.
 

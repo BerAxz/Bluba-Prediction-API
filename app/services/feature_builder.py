@@ -1,9 +1,10 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 
 from app.models import Case
 from app.services.sensory_profile_service import MISSING, SensoryProfileService
 from app.services.timeline_service import TimelineService
 from app.services.trigger_analysis import KeywordTriggerAnalyzer
+from app.services.timezone import cutoff_date as local_cutoff_date, cutoff_datetime as utc_cutoff_datetime, local_date
 
 
 class FeatureBuilder:
@@ -31,10 +32,8 @@ class FeatureBuilder:
         return self.REGULATION_SCORE.get(value.casefold()) if value else None
 
     def build(self, case: Case, cutoff: date | datetime) -> dict:
-        if isinstance(cutoff, datetime) and cutoff.tzinfo:
-            cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
-        cutoff_date = cutoff.date() if isinstance(cutoff, datetime) else cutoff
-        cutoff_datetime = cutoff if isinstance(cutoff, datetime) else datetime.combine(cutoff, time.max)
+        cutoff_date = local_cutoff_date(cutoff)
+        cutoff_datetime = utc_cutoff_datetime(cutoff)
         visible_responses = {x.id for x in getattr(case, "adaptive_responses", []) if x.recorded_at <= cutoff_datetime}
         daily_candidates = [x for x in case.daily_followups if x.fecha <= cutoff_date and (not x.adaptive_response_id or x.adaptive_response_id in visible_responses)]
         daily = max(daily_candidates, key=lambda x: (x.fecha, x.id_registro_diario), default=None)
@@ -60,9 +59,9 @@ class FeatureBuilder:
             self._set(features, name, self._categorical(value))
 
         last_event = dysregulations[-1] if dysregulations else None
-        self._set(features, "days_since_last_dysregulation", (cutoff_date - last_event.fecha_hora.date()).days if last_event else None)
+        self._set(features, "days_since_last_dysregulation", (cutoff_date - local_date(last_event.fecha_hora)).days if last_event else None)
 
-        recent_events = [x for x in dysregulations if cutoff_date - timedelta(days=2) <= x.fecha_hora.date() <= cutoff_date]
+        recent_events = [x for x in dysregulations if cutoff_date - timedelta(days=2) <= local_date(x.fecha_hora) <= cutoff_date]
         self._set(features, "dysregulations_last_3_days", len(recent_events) if dysregulations else None)
 
         recent_daily = [x for x in self.timeline.daily_window(case, cutoff, 3) if not x.adaptive_response_id or x.adaptive_response_id in visible_responses]

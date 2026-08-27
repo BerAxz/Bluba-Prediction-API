@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime
 import math
 
 from app.models import Case
 from app.prediction.explanation import PredictionExplanationService
 from app.prediction.risk_model import FEATURE_NAMES, LogisticRiskModel
 from app.core.config import settings
+from app.services.timezone import cutoff_date as local_cutoff_date, cutoff_datetime as utc_cutoff_datetime, local_date
 
 
 @dataclass
@@ -95,13 +96,11 @@ class ConfidenceService:
         return math.exp(-max((cutoff - latest).days, 0) / 30)
 
     def _source_dates(self, case: Case, cutoff: date | datetime) -> dict[str, date | None]:
-        cutoff_date = cutoff.date() if isinstance(cutoff, datetime) else cutoff
-        cutoff_datetime = cutoff.astimezone(UTC).replace(tzinfo=None) if isinstance(cutoff, datetime) and cutoff.tzinfo else cutoff
-        if isinstance(cutoff_datetime, date) and not isinstance(cutoff_datetime, datetime):
-            cutoff_datetime = datetime.combine(cutoff_datetime, time.max)
+        cutoff_date = local_cutoff_date(cutoff)
+        cutoff_datetime = utc_cutoff_datetime(cutoff)
         daily = [record for record in case.daily_followups if record.fecha <= cutoff_date]
         sessions = [record.fecha_sesion for record in case.sessions if record.fecha_sesion <= cutoff_date]
-        events = [record.fecha_hora.date() for record in case.dysregulation_events if record.fecha_hora <= cutoff_datetime]
+        events = [local_date(record.fecha_hora) for record in case.dysregulation_events if record.fecha_hora <= cutoff_datetime]
         dates = {
             "sleep": max((record.fecha for record in daily if record.calidad_sueno not in (None, "")), default=None),
             "wake": max((record.fecha for record in daily if record.modo_despertar not in (None, "")), default=None),
@@ -113,7 +112,7 @@ class ConfidenceService:
             "sensory_profile": cutoff_date,
             "trigger_history": max(
                 (
-                    event.fecha_hora.date()
+                    local_date(event.fecha_hora)
                     for event in case.dysregulation_events
                     if event.fecha_hora <= cutoff_datetime
                     and (
@@ -128,14 +127,13 @@ class ConfidenceService:
         for response in getattr(case, "adaptive_responses", []):
             if response.recorded_at <= cutoff_datetime and response.feature_name in adaptive_groups:
                 group = adaptive_groups[response.feature_name]
-                dates[group] = max(dates[group] or response.recorded_at.date(), response.recorded_at.date())
+                response_date = local_date(response.recorded_at)
+                dates[group] = max(dates[group] or response_date, response_date)
         return dates
 
     def _effective_sample_size(self, case: Case, cutoff: date | datetime) -> float:
-        cutoff_date = cutoff.date() if isinstance(cutoff, datetime) else cutoff
-        cutoff_datetime = cutoff.astimezone(UTC).replace(tzinfo=None) if isinstance(cutoff, datetime) and cutoff.tzinfo else cutoff
-        if isinstance(cutoff_datetime, date) and not isinstance(cutoff_datetime, datetime):
-            cutoff_datetime = datetime.combine(cutoff_datetime, time.max)
+        cutoff_date = local_cutoff_date(cutoff)
+        cutoff_datetime = utc_cutoff_datetime(cutoff)
         decay = math.log(2) / max(settings.confidence_history_half_life_days, 1.0)
         total = 0.0
         daily_fields = (
@@ -152,17 +150,14 @@ class ConfidenceService:
                 total += 0.5 * math.exp(-decay * max((cutoff_date - session.fecha_sesion).days, 0))
         for event in case.dysregulation_events:
             if event.fecha_hora <= cutoff_datetime:
-                total += 0.75 * math.exp(-decay * max((cutoff_date - event.fecha_hora.date()).days, 0))
+                total += 0.75 * math.exp(-decay * max((cutoff_date - local_date(event.fecha_hora)).days, 0))
         for response in getattr(case, "adaptive_responses", []):
             if response.recorded_at <= cutoff_datetime:
-                total += 0.25 * math.exp(-decay * max((cutoff_date - response.recorded_at.date()).days, 0))
+                total += 0.25 * math.exp(-decay * max((cutoff_date - local_date(response.recorded_at)).days, 0))
         return total
 
     def calculate(self, model: LogisticRiskModel, case: Case, cutoff: date | datetime, features: dict, risk_probability: float | None = None) -> ConfidenceResult:
-        cutoff_date = cutoff.date() if isinstance(cutoff, datetime) else cutoff
-        cutoff_datetime = cutoff.astimezone(UTC).replace(tzinfo=None) if isinstance(cutoff, datetime) and cutoff.tzinfo else cutoff
-        if isinstance(cutoff_datetime, date) and not isinstance(cutoff_datetime, datetime):
-            cutoff_datetime = datetime.combine(cutoff_datetime, time.max)
+        cutoff_date = local_cutoff_date(cutoff)
         importance = self.group_importance(model)
         group_features = self.GROUP_FEATURES
         coverage_by_group = {group: sum(self._available(features, feature) for feature in names) / len(names) for group, names in group_features.items()}

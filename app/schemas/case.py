@@ -1,6 +1,8 @@
 from datetime import date, datetime
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+
+from app.services.timezone import as_utc
 
 class GoalOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -14,6 +16,10 @@ class DailyOut(BaseModel):
 class EventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id_evento: str; id_caso: str; fecha_hora: datetime; tipo_evento: str; intensidad: str; severity_level: int | None = Field(None, ge=0, le=4); detonante_gatillante: str | None; estrategia_calma_aplicada: str; resultado_estrategia: str
+
+    @field_serializer("fecha_hora")
+    def serialize_fecha_hora(self, value: datetime) -> datetime:
+        return as_utc(value)  # type: ignore[return-value]
 class CaseOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id_caso: str; rango_edad: str; diagnostico_principal: str; perfil_sensorial_predominante: str; data_origin: str
@@ -33,6 +39,7 @@ class PredictRequest(BaseModel):
     cutoff: date | datetime
 
 class PredictionOut(BaseModel):
+    prediction_id: int
     case_id: str
     cutoff: date
     risk_probability: float
@@ -67,6 +74,12 @@ class AdaptiveQuestionOut(BaseModel):
     information_value: float | None = None
     possible_risk_range: dict[str, float] | None = None
     prediction_range: float | None = None
+    options: list["AdaptiveOptionOut"] = Field(default_factory=list)
+
+
+class AdaptiveOptionOut(BaseModel):
+    code: str
+    label: str
 
 class AdaptiveResponseIn(BaseModel):
     question_id: str
@@ -260,3 +273,11 @@ class RiskChangeExplanationOut(BaseModel):
     current_prediction: PredictionSnapshotOut
     risk_change: dict
     main_changes: list[RiskChangeItemOut] = Field(default_factory=list)
+
+
+class HealthOut(BaseModel):
+    status: str
+    database: str
+    model: str
+    contract_version: str
+    timezone: str

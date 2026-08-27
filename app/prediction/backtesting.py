@@ -14,6 +14,7 @@ from app.prediction.risk_model import LogisticRiskModel
 from app.services.feature_builder import FeatureBuilder
 from app.models import Case, DataOrigin
 from app.prediction.training import _cases
+from app.services.timezone import local_date
 
 
 LABELS = {
@@ -49,7 +50,7 @@ class BacktestingService:
         examples: list[BacktestExample] = []
         for case in _cases(db, source):
             observed_days = {record.fecha for record in case.daily_followups}
-            event_days = {event.fecha_hora.date() for event in case.dysregulation_events}
+            event_days = {local_date(event.fecha_hora) for event in case.dysregulation_events}
             for cutoff in sorted(observed_days):
                 event_date = cutoff + timedelta(days=1)
                 if event_date not in observed_days:

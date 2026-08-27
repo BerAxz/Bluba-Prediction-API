@@ -34,6 +34,11 @@ def test_dysregulation_post_history_detail_and_idempotency():
         duplicate = client.post("/cases/PAC-001/dysregulations", json=payload)
         assert duplicate.status_code == 201
         assert duplicate.json()["event"]["id"] == event_id
+        conflict = client.post(
+            "/cases/PAC-001/dysregulations",
+            json={**payload, "strategy_result": "Sin efecto"},
+        )
+        assert conflict.status_code == 409
 
         history = client.get("/cases/PAC-001/dysregulations?from=2099-08-25&to=2099-08-25")
         assert history.status_code == 200
@@ -133,3 +138,38 @@ def test_change_explanation_endpoint_handles_single_and_multiple_predictions():
         if created_ids:
             with SessionLocal.begin() as db:
                 db.execute(delete(Prediction).where(Prediction.id.in_(created_ids)))
+
+
+def test_dysregulation_then_predict_exposes_the_new_prediction():
+    client = TestClient(app)
+    client_event_id = f"test-cycle-{uuid4()}"
+    event_id = None
+    prediction_id = None
+    payload = {
+        "occurred_at": "2099-09-15T23:30:00-03:00",
+        "type": "Crisis sensorial",
+        "intensity": "Nivel 3 (Desregulación alta)",
+        "strategy_applied": "No informado",
+        "strategy_result": "No informado",
+        "reported_by_type": "FAMILY",
+        "client_event_id": client_event_id,
+    }
+    try:
+        created = client.post("/cases/PAC-001/dysregulations", json=payload)
+        assert created.status_code == 201
+        event_id = created.json()["event"]["id"]
+
+        prediction = client.post("/cases/PAC-001/predict", json={"cutoff": "2099-09-15"})
+        assert prediction.status_code == 200
+        prediction_id = prediction.json()["prediction_id"]
+        assert prediction.json()["cutoff"] == "2099-09-15"
+
+        latest = client.get("/cases/PAC-001/predictions/latest")
+        assert latest.status_code == 200
+        assert latest.json()["prediction_id"] == prediction_id
+    finally:
+        with SessionLocal.begin() as db:
+            if prediction_id:
+                db.execute(delete(Prediction).where(Prediction.id == prediction_id))
+            if event_id:
+                db.execute(delete(DysregulationEvent).where(DysregulationEvent.id_evento == event_id))

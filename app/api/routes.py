@@ -1,13 +1,15 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
-from app.db.session import get_db
+from app.db.session import engine, get_db
+from app.core.config import settings
 from app.repositories.cases import get_case, list_cases
 from app.models import (
     AdaptiveResponse,
@@ -46,6 +48,7 @@ from app.schemas.case import (
     InterventionOutcomeIn,
     InterventionOut,
     InterventionEffectivenessOut,
+    HealthOut,
 )
 from app.services.feature_builder import FeatureBuilder
 from app.services.timeline import case_timeline
@@ -58,6 +61,8 @@ from app.prediction.backtesting import BacktestingService
 from app.prediction.risk_change import RiskChangeExplanationService, feature_label
 from app.services.trigger_analysis import KeywordTriggerAnalyzer, trigger_analyzer
 from app.services.dysregulation_severity import severity_level_from_intensity
+from app.services.adaptive_catalog import normalize_answer, options_payload
+from app.services.timezone import as_utc, local_date, local_day_bounds, to_utc_naive
 
 router = APIRouter()
 
@@ -66,8 +71,9 @@ def _prediction_out(prediction: Prediction) -> dict:
     if prediction.interval_lower is not None and prediction.interval_upper is not None:
         interval = {"lower": float(prediction.interval_lower), "upper": float(prediction.interval_upper), "level": 0.95}
     return {
+        "prediction_id": prediction.id,
         "case_id": prediction.case_id,
-        "cutoff": prediction.data_cutoff.date(),
+        "cutoff": local_date(prediction.data_cutoff),
         "risk_probability": float(prediction.risk_probability),
         "probability_interval": interval,
         "confidence": float(prediction.confidence),
@@ -81,7 +87,7 @@ def _prediction_out(prediction: Prediction) -> dict:
 
 
 def _naive_utc(value: datetime) -> datetime:
-    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+    return to_utc_naive(value)
 
 
 def _trigger_report_out(report: DysregulationTriggerReport | None, event: DysregulationEvent) -> dict:
@@ -90,8 +96,8 @@ def _trigger_report_out(report: DysregulationTriggerReport | None, event: Dysreg
             "raw_text": report.raw_text,
             "analysis_status": report.analysis_status,
             "reported_by_type": report.reported_by_type,
-            "observed_at": report.observed_at,
-            "recorded_at": report.recorded_at,
+            "observed_at": as_utc(report.observed_at),
+            "recorded_at": as_utc(report.recorded_at),
             "analysis_model": report.analysis_model,
             "analysis_version": report.analysis_version,
             "tags": [{"tag": tag.tag, "confidence": float(tag.confidence) if tag.confidence is not None else None} for tag in report.tags],
@@ -102,8 +108,8 @@ def _trigger_report_out(report: DysregulationTriggerReport | None, event: Dysreg
         "raw_text": text,
         "analysis_status": "LEGACY" if text else "NOT_REPORTED",
         "reported_by_type": None,
-        "observed_at": event.fecha_hora,
-        "recorded_at": event.fecha_hora,
+        "observed_at": as_utc(event.fecha_hora),
+        "recorded_at": as_utc(event.fecha_hora),
         "analysis_model": None,
         "analysis_version": None,
         "tags": [{"tag": tag.tag, "confidence": tag.confidence} for tag in legacy_tags],
@@ -114,7 +120,7 @@ def _event_out(event: DysregulationEvent) -> dict:
     return {
         "id": event.id_evento,
         "case_id": event.id_caso,
-        "occurred_at": event.fecha_hora,
+        "occurred_at": as_utc(event.fecha_hora),
         "type": event.tipo_evento,
         "intensity": event.intensidad,
         "severity_level": event.severity_level,
@@ -127,18 +133,66 @@ def _intervention_out(intervention: InterventionRecord) -> dict:
         "id": intervention.id,
         "case_id": intervention.case_id,
         "prediction_id": intervention.prediction_id,
-        "occurred_at": intervention.occurred_at,
-        "recorded_at": intervention.recorded_at,
+        "occurred_at": as_utc(intervention.occurred_at),
+        "recorded_at": as_utc(intervention.recorded_at),
         "intervention_type": intervention.intervention_type,
         "description": intervention.description,
         "adherence": intervention.adherence,
-        "outcome_observed_at": intervention.outcome_observed_at,
+        "outcome_observed_at": as_utc(intervention.outcome_observed_at),
         "outcome": intervention.outcome,
         "outcome_notes": intervention.outcome_notes,
         "client_intervention_id": intervention.client_intervention_id,
     }
-@router.get("/health")
-def health(): return {"status": "ok"}
+
+
+def _adaptive_response_out(response: AdaptiveResponse) -> dict:
+    return {
+        "id": response.id,
+        "case_id": response.case_id,
+        "question_id": response.question_id,
+        "feature_name": response.feature_name,
+        "raw_answer": response.raw_answer,
+        "normalized_value": response.normalized_value,
+        "observed_at": as_utc(response.observed_at),
+        "recorded_at": as_utc(response.recorded_at),
+        "source": response.source,
+        "client_response_id": response.client_response_id,
+    }
+@router.get(
+    "/health",
+    response_model=HealthOut,
+    responses={503: {"model": HealthOut, "description": "Database unavailable"}},
+)
+def health():
+    """Report API, database, model and contract availability separately."""
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "degraded",
+                "database": "unavailable",
+                "model": "unknown",
+                "contract_version": settings.api_contract_version,
+                "timezone": settings.application_timezone,
+            },
+        )
+
+    model_status = (
+        "available"
+        if (Path("artifacts/model.joblib").is_file() and Path("artifacts/model_metadata.json").is_file())
+        else "missing"
+    )
+    return {
+        "status": "ok" if model_status == "available" else "degraded",
+        "database": "ok",
+        "model": model_status,
+        "contract_version": settings.api_contract_version,
+        "timezone": settings.application_timezone,
+    }
 @router.get("/cases", response_model=list[CaseOut])
 def cases(db: Session = Depends(get_db)): return list_cases(db)
 @router.get("/cases/{case_id}", response_model=CaseOut)
@@ -158,20 +212,31 @@ def create_dysregulation(case_id: str, payload: DysregulationCreateIn, db: Sessi
     if get_case(db, case_id) is None:
         raise HTTPException(status_code=404, detail="Case not found")
 
+    occurred_at = _naive_utc(payload.occurred_at)
+    client_event_id = payload.client_event_id.strip()
     duplicate = db.scalar(
         select(DysregulationEvent)
         .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
-        .where(DysregulationEvent.client_event_id == payload.client_event_id)
+        .where(DysregulationEvent.client_event_id == client_event_id)
     )
     if duplicate is not None:
         if duplicate.id_caso != case_id:
             raise HTTPException(status_code=409, detail="client_event_id belongs to another case")
+        raw_text = payload.suspected_trigger_text.strip() if payload.suspected_trigger_text else None
+        if (
+            duplicate.fecha_hora != occurred_at
+            or duplicate.tipo_evento != payload.type.strip()
+            or duplicate.intensidad != payload.intensity.strip()
+            or duplicate.detonante_gatillante != (raw_text or "")
+            or duplicate.estrategia_calma_aplicada != payload.strategy_applied.strip()
+            or duplicate.resultado_estrategia != payload.strategy_result.strip()
+        ):
+            raise HTTPException(status_code=409, detail="client_event_id already exists with another request")
         return {
             "event": _event_out(duplicate),
             "trigger_report": _trigger_report_out(duplicate.trigger_report, duplicate) if duplicate.trigger_report else None,
         }
 
-    occurred_at = _naive_utc(payload.occurred_at)
     raw_text = payload.suspected_trigger_text.strip() if payload.suspected_trigger_text else None
     intensity = payload.intensity.strip()
     event = DysregulationEvent(
@@ -184,7 +249,7 @@ def create_dysregulation(case_id: str, payload: DysregulationCreateIn, db: Sessi
         detonante_gatillante=raw_text or "",
         estrategia_calma_aplicada=payload.strategy_applied.strip(),
         resultado_estrategia=payload.strategy_result.strip(),
-        client_event_id=payload.client_event_id.strip(),
+        client_event_id=client_event_id,
     )
     db.add(event)
     db.flush()
@@ -224,7 +289,7 @@ def create_dysregulation(case_id: str, payload: DysregulationCreateIn, db: Sessi
         duplicate = db.scalar(
             select(DysregulationEvent)
             .options(selectinload(DysregulationEvent.trigger_report).selectinload(DysregulationTriggerReport.tags))
-            .where(DysregulationEvent.client_event_id == payload.client_event_id)
+            .where(DysregulationEvent.client_event_id == client_event_id)
         )
         if duplicate is not None:
             if duplicate.id_caso != case_id:
@@ -263,9 +328,9 @@ def list_dysregulations(
 
     filters = [DysregulationEvent.id_caso == case_id]
     if from_date:
-        filters.append(DysregulationEvent.fecha_hora >= datetime.combine(from_date, time.min))
+        filters.append(DysregulationEvent.fecha_hora >= local_day_bounds(from_date)[0])
     if to_date:
-        filters.append(DysregulationEvent.fecha_hora < datetime.combine(to_date + timedelta(days=1), time.min))
+        filters.append(DysregulationEvent.fecha_hora < local_day_bounds(to_date)[1])
     intensity_level = severity_level_from_intensity(intensity)
     if severity_level is not None and intensity_level is not None and severity_level != intensity_level:
         raise HTTPException(status_code=422, detail="intensity and severity_level do not match")
@@ -291,7 +356,7 @@ def list_dysregulations(
         report = _trigger_report_out(event.trigger_report, event)
         items.append({
             "event_id": event.id_evento,
-            "occurred_at": event.fecha_hora,
+            "occurred_at": as_utc(event.fecha_hora),
             "type": event.tipo_evento,
             "intensity": event.intensidad,
             "severity_level": event.severity_level,
@@ -325,7 +390,7 @@ def dysregulation_detail(case_id: str, event_id: str, db: Session = Depends(get_
             "id": previous_prediction.id,
             "risk_probability": float(previous_prediction.risk_probability),
             "confidence": float(previous_prediction.confidence),
-            "created_at": previous_prediction.prediction_time,
+            "created_at": as_utc(previous_prediction.prediction_time),
             "model_version": previous_prediction.model_version,
         }
     report = _trigger_report_out(event.trigger_report, event)
@@ -347,7 +412,8 @@ def predict(case_id: str, request: PredictRequest, db: Session = Depends(get_db)
     result = get_case(db, case_id)
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     try:
-        output = predict_case(db, result, request.cutoff)
+        cutoff = _naive_utc(request.cutoff) if isinstance(request.cutoff, datetime) else request.cutoff
+        output = predict_case(db, result, cutoff)
         db.commit()
         return output
     except (FileNotFoundError, TypeError, ValueError) as exc:
@@ -400,35 +466,43 @@ def data_quality(case_id: str, db: Session = Depends(get_db)):
 def adaptive_response(case_id: str, payload: AdaptiveResponseIn, db: Session = Depends(get_db)):
     case = get_case(db, case_id)
     if case is None: raise HTTPException(status_code=404, detail="Case not found")
-    allowed = {
-        "sleep_quality": {"INTERRUPTED": "Interrumpido", "DIFFICULTY_FALLING_ASLEEP": "Dificultad de Conciliación", "RESTFUL": "Reparador"},
-        "wake_state": {"IRRITABLE": "Irritable/Llorando", "CALM": "Tranquilo"},
-        "regulation": {"EXCELLENT": "Excelente", "STABLE_WITH_SUPPORT": "Estable con Apoyo", "FREQUENT_DYSREGULATION": "Desregulación Frecuente"},
-        "gastrointestinal": {"NORMAL": "Normal", "CONSTIPATION": "Estreñimiento", "DIARRHEA": "Diarrea"},
-        "medication_adherence": {"ADHERENT": "Adherente", "PARTIAL": "Parcial", "NOT_APPLICABLE": "No Aplica"},
-    }
-    if payload.feature_name not in allowed: raise HTTPException(status_code=422, detail="Unsupported feature")
+    if not options_payload(payload.feature_name):
+        raise HTTPException(status_code=422, detail="Unsupported feature")
     if payload.question_id != f"{case_id}:{payload.feature_name}": raise HTTPException(status_code=422, detail="question_id does not belong to case")
-    normalized = allowed[payload.feature_name].get(payload.raw_answer.strip().upper())
+    normalized = normalize_answer(payload.feature_name, payload.raw_answer)
     if normalized is None: raise HTTPException(status_code=422, detail="Invalid value for feature")
     duplicate = db.scalar(select(AdaptiveResponse).where(AdaptiveResponse.client_response_id == payload.client_response_id))
     if duplicate is not None:
+        if duplicate.case_id != case_id:
+            raise HTTPException(status_code=409, detail="client_response_id belongs to another case")
+        duplicate_observed_at = _naive_utc(payload.observed_at)
+        if (
+            duplicate.question_id != payload.question_id
+            or duplicate.feature_name != payload.feature_name
+            or duplicate.raw_answer != payload.raw_answer
+            or duplicate.normalized_value != normalized
+            or duplicate.observed_at != duplicate_observed_at
+            or duplicate.source != payload.source
+        ):
+            raise HTTPException(status_code=409, detail="client_response_id already exists with another request")
         prediction = db.scalar(select(Prediction).where(Prediction.id == duplicate.prediction_id)) if duplicate.prediction_id else None
         if prediction is None: raise HTTPException(status_code=409, detail="client_response_id already exists")
-        return {"response": duplicate, "prediction_before": _prediction_out(prediction), "prediction_after": _prediction_out(prediction)}
+        return {"response": _adaptive_response_out(duplicate), "prediction_before": _prediction_out(prediction), "prediction_after": _prediction_out(prediction)}
     received = datetime.now(UTC).replace(tzinfo=None)
-    after_cutoff = max(payload.observed_at.date(), received.date())
+    observed_at = _naive_utc(payload.observed_at)
+    after_cutoff = max(observed_at, received)
     # Compare both estimates at the same availability horizon.  The before
     # estimate is computed before inserting the response, while the after
     # estimate is computed after receipt-time visibility is enabled.
     before = predict_case(db, case, after_cutoff)
     before_prediction = db.get(Prediction, before["prediction_id"])
-    response = AdaptiveResponse(case_id=case_id, prediction_id=before_prediction.id, question_id=payload.question_id, feature_name=payload.feature_name, raw_answer=payload.raw_answer, normalized_value=normalized, observed_at=payload.observed_at.replace(tzinfo=None), recorded_at=received, source=payload.source, client_response_id=payload.client_response_id, created_at=received)
+    response = AdaptiveResponse(case_id=case_id, prediction_id=before_prediction.id, question_id=payload.question_id, feature_name=payload.feature_name, raw_answer=payload.raw_answer, normalized_value=normalized, observed_at=observed_at, recorded_at=received, source=payload.source, client_response_id=payload.client_response_id, created_at=received)
     db.add(response); db.flush()
     field = {"sleep_quality":"calidad_sueno", "wake_state":"modo_despertar", "regulation":"nivel_regulacion_general_dia", "gastrointestinal":"estado_gastrointestinal", "medication_adherence":"adherencia_medicacion"}[payload.feature_name]
-    row = next((x for x in case.daily_followups if x.fecha == payload.observed_at.date()), None)
+    observed_date = local_date(observed_at)
+    row = next((x for x in case.daily_followups if x.fecha == observed_date), None)
     if row is None:
-        row = DailyFollowup(id_registro_diario=f"{case_id}-ADAPT-{response.id}", id_caso=case_id, fecha=payload.observed_at.date())
+        row = DailyFollowup(id_registro_diario=f"{case_id}-ADAPT-{response.id}", id_caso=case_id, fecha=observed_date)
         db.add(row); case.daily_followups.append(row)
     if getattr(row, field) not in (None, ""):
         db.rollback(); raise HTTPException(status_code=409, detail="Existing value not silently overwritten")
@@ -443,7 +517,11 @@ def adaptive_response(case_id: str, payload: AdaptiveResponseIn, db: Session = D
     after = predict_case(db, case, after_cutoff)
     db.commit()
     response = db.get(AdaptiveResponse, response.id)
-    return {"response": response, "prediction_before": before, "prediction_after": after}
+    return {
+        "response": _adaptive_response_out(response),
+        "prediction_before": before,
+        "prediction_after": after,
+    }
 
 @router.get("/cases/{case_id}/predictions/latest/explanation", response_model=list[PredictionExplanationItem])
 def latest_prediction_explanation(case_id: str, db: Session = Depends(get_db)):
@@ -479,12 +557,16 @@ def latest_prediction_change_explanation(case_id: str, db: Session = Depends(get
         .options(selectinload(Prediction.factors))
         .where(Prediction.case_id == case_id)
         .order_by(Prediction.prediction_time.desc(), Prediction.id.desc())
-        .limit(2)
     ).all()
     if not predictions:
         raise HTTPException(status_code=404, detail="No prediction found for case")
     current = predictions[0]
-    previous = predictions[1] if len(predictions) > 1 else None
+    # Several predictions can be created at one cutoff (for example adaptive
+    # before/after).  They are a within-dialog delta, not a day-over-day delta.
+    previous = next(
+        (item for item in predictions[1:] if item.data_cutoff < current.data_cutoff),
+        None,
+    )
     return {"case_id": case_id, **RiskChangeExplanationService().compare(previous, current)}
 
 @router.get("/cases/{case_id}/adaptive-question", response_model=AdaptiveQuestionOut)
@@ -492,7 +574,7 @@ def adaptive_question(case_id: str, db: Session = Depends(get_db)):
     result = get_case(db, case_id)
     if result is None: raise HTTPException(status_code=404, detail="Case not found")
     prediction = db.scalar(select(Prediction).where(Prediction.case_id == case_id).order_by(Prediction.prediction_time.desc(), Prediction.id.desc()).limit(1))
-    cutoff = prediction.data_cutoff.date() if prediction is not None else max((record.fecha for record in result.daily_followups), default=date.today())
+    cutoff = local_date(prediction.data_cutoff) if prediction is not None else max((record.fecha for record in result.daily_followups), default=date.today())
     try:
         model = load_model(Path("artifacts") / "model.joblib")
         features = FeatureBuilder().build(result, cutoff)["features"]
@@ -514,22 +596,32 @@ def create_intervention(case_id: str, payload: InterventionCreateIn, db: Session
         raise HTTPException(status_code=404, detail="Case not found")
     duplicate = db.scalar(
         select(InterventionRecord).where(
-            InterventionRecord.client_intervention_id == payload.client_intervention_id
+            InterventionRecord.client_intervention_id == payload.client_intervention_id.strip()
         )
     )
     if duplicate is not None:
         if duplicate.case_id != case_id:
             raise HTTPException(status_code=409, detail="client_intervention_id belongs to another case")
+        occurred_at = _naive_utc(payload.occurred_at)
+        if (
+            duplicate.prediction_id != payload.prediction_id
+            or duplicate.occurred_at != occurred_at
+            or duplicate.intervention_type != payload.intervention_type.strip()
+            or duplicate.description != payload.description.strip()
+            or duplicate.adherence != payload.adherence
+        ):
+            raise HTTPException(status_code=409, detail="client_intervention_id already exists with another request")
         return _intervention_out(duplicate)
     if payload.prediction_id is not None:
         prediction = db.get(Prediction, payload.prediction_id)
         if prediction is None or prediction.case_id != case_id:
             raise HTTPException(status_code=422, detail="prediction_id does not belong to case")
     now = datetime.now(UTC).replace(tzinfo=None)
+    occurred_at = _naive_utc(payload.occurred_at)
     intervention = InterventionRecord(
         case_id=case_id,
         prediction_id=payload.prediction_id,
-        occurred_at=_naive_utc(payload.occurred_at),
+        occurred_at=occurred_at,
         recorded_at=now,
         intervention_type=payload.intervention_type.strip(),
         description=payload.description.strip(),
@@ -561,9 +653,9 @@ def list_interventions(
         raise HTTPException(status_code=422, detail="from must be before or equal to to")
     filters = [InterventionRecord.case_id == case_id]
     if from_date:
-        filters.append(InterventionRecord.occurred_at >= datetime.combine(from_date, time.min))
+        filters.append(InterventionRecord.occurred_at >= local_day_bounds(from_date)[0])
     if to_date:
-        filters.append(InterventionRecord.occurred_at < datetime.combine(to_date + timedelta(days=1), time.min))
+        filters.append(InterventionRecord.occurred_at < local_day_bounds(to_date)[1])
     records = db.scalars(
         select(InterventionRecord)
         .where(*filters)

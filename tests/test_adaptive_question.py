@@ -6,6 +6,7 @@ from app.prediction.risk_model import load_model
 from app.prediction.training import train_model
 from app.repositories.cases import get_case
 from app.services.feature_builder import FeatureBuilder
+from app.services.adaptive_catalog import options_for
 from app.synthetic.service import clear_synthetic, generate_synthetic
 
 
@@ -27,6 +28,9 @@ def test_adaptive_question_selects_only_highest_missing_feature(tmp_path):
             assert result["feature"] in {"sleep_quality", "wake_state"}
             assert result["question"].startswith("¿")
             assert result["importance"] > 0
+            assert [option["label"] for option in result["options"]] == [
+                option.label for option in options_for(result["feature"])
+            ]
     finally:
         clear_synthetic()
 
@@ -40,7 +44,7 @@ def test_adaptive_question_returns_false_when_complete_or_low_value(tmp_path):
             case = get_case(db, "PAC-001")
             features = FeatureBuilder().build(case, date(2026, 7, 31))["features"]
             result = AdaptiveQuestionService().recommend(model, case, date(2026, 7, 31), features)
-            assert result == {"needs_more_information": False, "feature": None, "importance": 0.0, "question": None, "reason": None}
+            assert result == {"needs_more_information": False, "feature": None, "importance": 0.0, "question": None, "reason": None, "options": []}
     finally:
         clear_synthetic()
 

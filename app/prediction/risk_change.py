@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from app.models import Prediction, PredictionFactor
+from app.services.timezone import as_utc
 
 
 FEATURE_LABELS = {
@@ -71,7 +72,7 @@ class RiskChangeExplanationService:
             "id": prediction.id,
             "risk_probability": float(prediction.risk_probability),
             "confidence": float(prediction.confidence),
-            "created_at": prediction.prediction_time,
+            "created_at": as_utc(prediction.prediction_time),
             "model_version": prediction.model_version,
         }
 

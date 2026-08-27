@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: BLUBA Predict API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Contrato HTTP para consultar casos, registrar desregulaciones, construir
     features point-in-time, generar predicciones y evaluar el modelo de riesgo.
@@ -10,6 +10,11 @@ info:
     caso deben tratarse como datos anonimizados. Las fechas de corte son
     inclusivas. Los datos registrados después del corte no participan en las
     features ni en las predicciones.
+
+    Los timestamps se almacenan en UTC y las respuestas date-time incluyen
+    zona explícita. Los filtros de fecha de eventos e intervenciones se
+    interpretan en `America/Santiago` por defecto, configurable mediante
+    `APPLICATION_TIMEZONE`. `contract_version` debe coincidir entre clientes.
   contact:
     name: BLUBA Predict
 servers:
@@ -28,20 +33,21 @@ paths:
   /health:
     get:
       tags: [Health]
-      summary: Verificar disponibilidad de la API
+      summary: Verificar disponibilidad de API, base de datos y modelo
       operationId: getHealth
       responses:
         '200':
-          description: API disponible
+          description: API y base de datos disponibles; el modelo puede estar ausente
           content:
             application/json:
               schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: API viva pero base de datos no disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
 
   /cases:
     get:
@@ -129,8 +135,8 @@ paths:
         Crea el evento y, si se envía `suspected_trigger_text`, ejecuta el
         análisis de detonantes. El análisis usa el extractor local o OpenAI
         según la configuración. `client_event_id` funciona como clave de
-        idempotencia: repetir la misma solicitud devuelve el evento existente;
-        usarlo para otro caso produce `409`.
+         idempotencia: repetir la misma solicitud devuelve el evento existente;
+         reutilizarlo con otro body o para otro caso produce `409`.
       operationId: createDysregulation
       requestBody:
         required: true
@@ -186,13 +192,13 @@ paths:
             default: 0
         - name: from
           in: query
-          description: Fecha inicial inclusiva
+          description: Fecha inicial inclusiva en la zona configurada (America/Santiago por defecto)
           schema:
             type: string
             format: date
         - name: to
           in: query
-          description: Fecha final inclusiva
+          description: Fecha final inclusiva en la zona configurada (America/Santiago por defecto)
           schema:
             type: string
             format: date
@@ -372,9 +378,13 @@ paths:
       - $ref: '#/components/parameters/CaseId'
     get:
       tags: [Predictions]
-      summary: Explicar el cambio entre las dos últimas predicciones
+      summary: Explicar el cambio entre predicciones con distinto data_cutoff
       description: |
-        Compara valores de factores, probabilidad y confianza. Si no existe una
+        Compara valores de factores, probabilidad y confianza. Elige la predicción
+        actual más reciente y la última predicción del mismo caso con un
+        `data_cutoff` estrictamente anterior. Por eso dos predicciones before/after
+        creadas por una respuesta adaptativa no se presentan como "ayer".
+        Si no existe una
         predicción anterior, `comparison_supported` es `false` y `reason` vale
         `NO_PREVIOUS_PREDICTION`. Si cambió la versión del modelo, la comparación
         de factores no se considera compatible y `reason` vale
@@ -437,7 +447,7 @@ paths:
     get:
       tags: [Adaptive data]
       summary: Recomendar la pregunta adaptativa más informativa
-      description: Devuelve una pregunta solo cuando un feature está faltante o desactualizado y puede cambiar la estimación.
+      description: Devuelve una pregunta solo cuando un feature está faltante o desactualizado y puede cambiar la estimación. `options` es el catálogo que el POST acepta para ese feature; el frontend no debe duplicarlo.
       operationId: getAdaptiveQuestion
       responses:
         '200':
@@ -462,7 +472,7 @@ paths:
       tags: [Adaptive data]
       summary: Registrar la respuesta a una pregunta adaptativa
       description: |
-        Normaliza y persiste la respuesta, actualiza el seguimiento diario y
+        Valida contra el catálogo de opciones devuelto por GET, normaliza y persiste la respuesta, actualiza el seguimiento diario y
         devuelve predicciones antes y después. No sobrescribe silenciosamente
         un valor diario existente. `client_response_id` es idempotente.
       operationId: createAdaptiveResponse
@@ -489,7 +499,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: Respuesta duplicada o valor existente no sobrescribible
+          description: Identificador reutilizado en otro caso, body distinto o valor existente no sobrescribible
           content:
             application/json:
               schema:
@@ -507,7 +517,7 @@ paths:
     get:
       tags: [Strategies]
       summary: Recomendar estrategias basadas en eventos similares
-      description: Usa eventos anteriores al cutoff y reutiliza estrategias históricas; no inventa recomendaciones.
+      description: Usa eventos anteriores al cutoff y reutiliza estrategias históricas; no inventa recomendaciones. Una estrategia ya registrada como intervención se excluye de forma permanente mientras exista esa intervención.
       operationId: getStrategies
       parameters:
         - $ref: '#/components/parameters/CutoffDate'
@@ -564,11 +574,11 @@ paths:
         - name: from
           in: query
           schema: {type: string, format: date}
-          description: Fecha inicial inclusiva
+          description: Fecha inicial inclusiva en la zona configurada (America/Santiago por defecto)
         - name: to
           in: query
           schema: {type: string, format: date}
-          description: Fecha final inclusiva
+          description: Fecha final inclusiva en la zona configurada (America/Santiago por defecto)
       responses:
         '200':
           description: Historial de intervenciones
@@ -727,6 +737,16 @@ components:
               items:
                 type: object
           description: Mensaje o detalle estructurado de FastAPI
+
+    Health:
+      type: object
+      required: [status, database, model, contract_version, timezone]
+      properties:
+        status: {type: string, enum: [ok, degraded]}
+        database: {type: string, enum: [ok, unavailable]}
+        model: {type: string, enum: [available, missing, unknown]}
+        contract_version: {type: string, example: 0.3.0}
+        timezone: {type: string, example: America/Santiago}
 
     Goal:
       type: object
@@ -942,8 +962,9 @@ components:
           description: Fecha o timestamp de corte inclusivo
     Prediction:
       type: object
-      required: [case_id, cutoff, risk_probability, confidence, risk_level, wallet_score, model_version, training_source, components, missing_features]
+      required: [prediction_id, case_id, cutoff, risk_probability, confidence, risk_level, wallet_score, model_version, training_source]
       properties:
+        prediction_id: {type: integer, description: Identificador para trazar intervenciones con la predicción que las motivó}
         case_id: {type: string}
         cutoff: {type: string, format: date}
         risk_probability: {type: number, minimum: 0, maximum: 1}
@@ -1080,6 +1101,17 @@ components:
           nullable: true
           additionalProperties: {type: number}
         prediction_range: {type: number, nullable: true}
+        options:
+          type: array
+          description: Opciones válidas para raw_answer en POST /adaptive-responses.
+          items:
+            $ref: '#/components/schemas/AdaptiveOption'
+    AdaptiveOption:
+      type: object
+      required: [code, label]
+      properties:
+        code: {type: string}
+        label: {type: string}
     AdaptiveResponseCreate:
       type: object
       required: [question_id, feature_name, raw_answer, observed_at, client_response_id]

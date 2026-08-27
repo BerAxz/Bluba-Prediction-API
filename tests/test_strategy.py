@@ -64,3 +64,35 @@ def test_ui_placeholder_is_not_returned_as_a_suggested_care_strategy():
     result = StrategyService().recommend(case, date(2026, 8, 25), {})
 
     assert result == {"similar_previous_events": 0, "strategies": []}
+
+
+def test_strategy_already_recorded_as_intervention_is_excluded_permanently():
+    previous = SimpleNamespace(
+        fecha_hora=datetime(2026, 8, 24, 10),
+        tipo_evento="Desregulación Emocional",
+        intensidad="Nivel 3 (Desregulación alta)",
+        severity_level=3,
+        detonante_gatillante="ruido inesperado",
+        estrategia_calma_aplicada="Espacio tranquilo",
+        resultado_estrategia="Regulación Exitosa",
+        trigger_report=None,
+    )
+    current = SimpleNamespace(
+        fecha_hora=datetime(2026, 8, 25, 10),
+        tipo_evento="Desregulación Emocional",
+        intensidad="Nivel 3 (Desregulación alta)",
+        severity_level=3,
+        detonante_gatillante="mucho ruido",
+        estrategia_calma_aplicada="No informado",
+        resultado_estrategia="No informado",
+        trigger_report=None,
+    )
+    case = SimpleNamespace(
+        perfil_sensorial_predominante="Hipersensible Auditivo",
+        dysregulation_events=[previous, current],
+        interventions=[SimpleNamespace(intervention_type="Espacio tranquilo", description="Pausa")],
+    )
+
+    result = StrategyService().recommend(case, date(2026, 8, 25), {})
+
+    assert all(item["strategy"] != "Espacio tranquilo" for item in result["strategies"])

@@ -14,6 +14,7 @@ from app.models import Case, DataOrigin, DysregulationEvent, DysregulationTrigge
 from app.services.feature_builder import FeatureBuilder
 from app.prediction.risk_model import FEATURE_NAMES, TAG_FEATURES, LogisticRiskModel, save_model
 from app.services.tag_quality import summarize_tag_quality
+from app.services.timezone import local_date
 
 
 VALID_SOURCES = {"SYNTHETIC", "REAL", "COMBINED"}
@@ -46,7 +47,7 @@ def build_training_examples(db: Session, source: str, builder: FeatureBuilder | 
     examples = []
     for case in _cases(db, source):
         observed_days = {record.fecha for record in case.daily_followups}
-        event_days = {event.fecha_hora.date() for event in case.dysregulation_events}
+        event_days = {local_date(event.fecha_hora) for event in case.dysregulation_events}
         for cutoff in sorted(observed_days):
             # A label is only created when D+1 is an observed historical day.
             if cutoff + timedelta(days=1) not in observed_days: continue

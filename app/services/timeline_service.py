@@ -1,21 +1,20 @@
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 
 from app.models import Case
+from app.services.timezone import as_utc, cutoff_date, cutoff_datetime, local_midnight_utc
 
 
 class TimelineService:
     """Provides a case timeline, always bounded by an inclusive cutoff date."""
 
     def _timestamp(self, value: date | datetime) -> datetime:
-        return value if isinstance(value, datetime) else datetime.combine(value, time.min)
+        return as_utc(value) if isinstance(value, datetime) else local_midnight_utc(value)  # type: ignore[return-value]
 
     def _cutoff_date(self, cutoff: date | datetime) -> date:
-        return cutoff.date() if isinstance(cutoff, datetime) else cutoff
+        return cutoff_date(cutoff)
 
     def _cutoff_datetime(self, cutoff: date | datetime) -> datetime:
-        if isinstance(cutoff, datetime):
-            return cutoff.astimezone(UTC).replace(tzinfo=None) if cutoff.tzinfo else cutoff
-        return datetime.combine(cutoff, time.max)
+        return cutoff_datetime(cutoff)
 
     def events_until(self, case: Case, cutoff: date | datetime) -> list[dict]:
         cutoff_date = self._cutoff_date(cutoff)
@@ -40,7 +39,7 @@ class TimelineService:
         for record in case.dysregulation_events:
             if record.fecha_hora <= cutoff_datetime:
                 items.append({
-                    "timestamp": record.fecha_hora,
+                    "timestamp": as_utc(record.fecha_hora),
                     "type": "dysregulation_event",
                     "id": record.id_evento,
                     "record": record,

@@ -26,6 +26,11 @@ def test_intervention_outcome_is_recorded_idempotently_and_reported_descriptivel
         duplicate = client.post("/cases/PAC-001/interventions", json=body)
         assert duplicate.status_code == 201
         assert duplicate.json()["id"] == intervention_id
+        conflict = client.post(
+            "/cases/PAC-001/interventions",
+            json={**body, "description": "Otra descripción"},
+        )
+        assert conflict.status_code == 409
 
         outcome = {
             "outcome_observed_at": "2026-08-25T14:30:00-04:00",

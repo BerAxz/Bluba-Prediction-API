@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime
 import json
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from app.prediction.risk_model import load_model
 from app.prediction.explanation import PredictionExplanationService
 from app.prediction.confidence import ConfidenceService
 from app.services.feature_builder import FeatureBuilder
+from app.services.timezone import cutoff_date as local_cutoff_date, cutoff_datetime as utc_cutoff_datetime
 
 
 def predict_case(db: Session, case: Case, cutoff: date | datetime, artifacts_dir: Path = Path("artifacts")) -> dict:
@@ -17,15 +18,13 @@ def predict_case(db: Session, case: Case, cutoff: date | datetime, artifacts_dir
     if not metadata_path.is_file(): raise FileNotFoundError(f"No existe metadata del modelo: {metadata_path}")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     model = load_model(artifacts_dir / "model.joblib")
-    if isinstance(cutoff, datetime) and cutoff.tzinfo:
-        cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
     features = FeatureBuilder().build(case, cutoff)["features"]
     probability = model.predict_probability(features)
-    cutoff_date = cutoff.date() if isinstance(cutoff, datetime) else cutoff
+    cutoff_date = local_cutoff_date(cutoff)
     confidence_result = ConfidenceService().calculate(model, case, cutoff, features, probability)
     risk_level = "LOW" if probability < 0.35 else ("MODERATE" if probability < 0.65 else "HIGH")
     wallet_score = round(100 * (1 - probability))
-    data_cutoff = cutoff if isinstance(cutoff, datetime) else datetime.combine(cutoff, time.max)
+    data_cutoff = utc_cutoff_datetime(cutoff)
     decision_threshold = float(metadata.get("alert_threshold", {}).get("threshold", 0.5))
     alert_triggered = probability >= decision_threshold
     prediction = Prediction(

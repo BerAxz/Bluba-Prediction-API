@@ -5,7 +5,7 @@ def test_app_routes_exist():
     contract = app.openapi()
     paths = set(contract["paths"])
     assert {"/health", "/cases", "/cases/{case_id}", "/cases/{case_id}/timeline"} <= paths
-    assert contract["info"]["version"] == "0.2.0"
+    assert contract["info"]["version"] == "0.3.0"
     severity = contract["components"]["schemas"]["DysregulationEventApiOut"]["properties"]["severity_level"]
     integer_schema = next(item for item in severity["anyOf"] if item.get("type") == "integer")
     assert integer_schema["minimum"] == 0

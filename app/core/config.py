@@ -4,6 +4,8 @@ from pathlib import Path
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://bluba:bluba@localhost:5432/bluba"
+    api_contract_version: str = "0.3.0"
+    application_timezone: str = "America/Santiago"
     openai_enabled: bool = False
     openai_api_key: str = ""
     openai_model: str = ""

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Case, DataOrigin
+from app.services.timezone import local_date
 
 
 READINESS_THRESHOLDS = {
@@ -34,7 +35,7 @@ def audit_training_data(db: Session, source: str) -> dict:
     events_without_observed_day = 0
     for case in cases:
         observed_days = {record.fecha for record in case.daily_followups}
-        event_days = {event.fecha_hora.date() for event in case.dysregulation_events}
+        event_days = {local_date(event.fecha_hora) for event in case.dysregulation_events}
         eligible = [day for day in observed_days if day + timedelta(days=1) in observed_days]
         positives = sum(day + timedelta(days=1) in event_days for day in eligible)
         spans = (max(observed_days) - min(observed_days)).days + 1 if observed_days else 0

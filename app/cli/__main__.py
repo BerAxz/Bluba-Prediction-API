@@ -14,6 +14,7 @@ from app.services.tag_quality import summarize_tag_quality
 from app.services.ai_usage import summarize_openai_usage
 from app.services.training_data_audit import audit_training_data
 from app.services.dysregulation_severity import severity_level_from_intensity
+from app.services.timezone import to_utc_naive
 
 FILES = {
     "cases": ("1_casos_anonimizados.csv", ["id_caso", "rango_edad", "diagnostico_principal", "perfil_sensorial_predominante"]),
@@ -54,6 +55,10 @@ def import_data(directory: Path):
             for row in frames[key].itertuples(index=False):
                 values = row._asdict()
                 if key == "events":
+                    timestamp = values["fecha_hora"]
+                    if hasattr(timestamp, "to_pydatetime"):
+                        timestamp = timestamp.to_pydatetime()
+                    values["fecha_hora"] = to_utc_naive(timestamp)
                     values["severity_level"] = severity_level_from_intensity(values["intensidad"])
                 db.merge(model(**values))
             counts[key] = len(frames[key])
